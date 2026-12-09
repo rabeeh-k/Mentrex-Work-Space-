@@ -133,6 +133,98 @@ dialog::backdrop { background: #0009; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .dialog-head h2 { font-size: 20px; }
 dialog p { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+#board {
+  width: min(558px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  border: 1px solid #56645d;
+  border-radius: 18px;
+  background: #222b26;
+  box-shadow: 0 22px 72px #0009;
+}
+#board::backdrop { background: #131a17b8; }
+#board-form { padding: 20px; }
+.board-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 17px;
+}
+.board-icon {
+  position: relative;
+  width: 39px;
+  height: 39px;
+  border: 1px solid #547261;
+  border-radius: 10px;
+  background: #344a3d;
+}
+.board-icon::before {
+  content: "";
+  position: absolute;
+  inset: 9px 6px 11px;
+  border: 2px solid #b3d8bf;
+  border-radius: 3px;
+  background: linear-gradient(#b3d8bf 0 0) 3px 4px / 8px 1px no-repeat,
+    linear-gradient(#90b3a0 0 0) 3px 7px / 13px 1px no-repeat;
+}
+.board-icon::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 7px;
+  height: 2px;
+  border-radius: 1px;
+  background: #e7aa78;
+}
+.board-header h2 { font-size: 23px; letter-spacing: -.025em; }
+#board-room { margin: 2px 0 0; color: #c5d6cc; }
+#board-close {
+  align-self: start;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-color: #536258;
+  background: #2d3831;
+  font-size: 23px;
+  line-height: 1;
+}
+.board-paper {
+  padding: 14px 14px 5px;
+  border: 1px solid #e0d6bd;
+  border-left: 4px solid #95b9a3;
+  border-radius: 10px;
+  background: #f9f3e4;
+  color: #24352b;
+}
+.board-paper label { display: block; color: #38564a; }
+#board-text {
+  display: block;
+  width: 100%;
+  min-height: 96px;
+  max-height: min(45dvh, 280px);
+  margin: 8px 0 3px;
+  padding: 0;
+  resize: vertical;
+  border: 0;
+  background: repeating-linear-gradient(to bottom, transparent 0 25px, #b6ad962e 25px 26px) local;
+  color: #24352b;
+  font-size: 16px;
+  line-height: 26px;
+}
+#board-text:focus-visible { outline: 2px solid #587d66; outline-offset: 3px; }
+#board-text::placeholder { color: #63675c; }
+#board-error { color: #ffc1ad; margin: 10px 0 0; }
+.board-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 14px;
+}
+#board-count { color: #c5d6cc; font-size: 12px; font-variant-numeric: tabular-nums; }
+.board-footer .primary { min-height: 40px; padding-inline: 16px; }
+
 #toast {
   position: absolute;
   top: max(10px, env(safe-area-inset-top));

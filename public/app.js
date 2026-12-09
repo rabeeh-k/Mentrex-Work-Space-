@@ -475,6 +475,7 @@ async function interactWithOffice(){
       release();
       activeBoard={id:info.board,previous:info.text};
       $('board-text').value=info.text;
+      updateBoardCount();
       $('board-room').textContent=roomName(player.room);
       $('board-error').textContent='';
       board.showModal();
@@ -506,6 +507,11 @@ $('chat-form').addEventListener('submit',async event=>{
   }catch(error){toast(error.message);}
   finally{button.disabled=!online;}
 });
+function updateBoardCount(){
+  const notes=$('board-text');
+  $('board-count').textContent=notes.value.length+' / '+notes.maxLength;
+}
+$('board-text').addEventListener('input',updateBoardCount);
 $('board-close').addEventListener('click',()=>board.close());
 $('board-form').addEventListener('submit',async event=>{
   event.preventDefault();

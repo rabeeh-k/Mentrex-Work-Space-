@@ -95,14 +95,25 @@
       </form>
     </div>
   </main>
-  <dialog id="board">
+  <dialog id="board" aria-labelledby="board-title" aria-describedby="board-room">
     <form id="board-form">
-      <div class="dialog-head"><h2>Whiteboard</h2><button type="button" id="board-close" aria-label="Close whiteboard">×</button></div>
-      <p id="board-room"></p>
-      <label for="board-text">Shared notes</label>
-      <textarea id="board-text" maxlength="600" rows="7" placeholder="Add an agenda or a team note…"></textarea>
+      <header class="board-header">
+        <span class="board-icon" aria-hidden="true"></span>
+        <div>
+          <h2 id="board-title">Whiteboard</h2>
+          <p id="board-room"></p>
+        </div>
+        <button type="button" id="board-close" aria-label="Close whiteboard">×</button>
+      </header>
+      <div class="board-paper">
+        <label for="board-text">Shared notes</label>
+        <textarea id="board-text" maxlength="600" rows="7" placeholder="Add notes for this room…" autofocus></textarea>
+      </div>
       <p id="board-error" class="error" role="alert"></p>
-      <button type="submit" class="primary">Save notes</button>
+      <footer class="board-footer">
+        <span id="board-count" aria-label="Characters used">0 / 600</span>
+        <button type="submit" class="primary">Save notes</button>
+      </footer>
     </form>
   </dialog>
   <dialog id="invite-dialog">

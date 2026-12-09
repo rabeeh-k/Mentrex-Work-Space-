@@ -106,10 +106,26 @@ function furnish({type,x,y,w,h,facing,style}){
       fill(ctx,x+12,y+10,6,5,'#b6a593');
     }
   }else if(type==='board'){
-    box(ctx,x,y,w,h,'#fbedd1','#fff8e8','#a48a71');
-    fill(ctx,x+5,y+5,w*0.37,2,'#97aaa0');
-    fill(ctx,x+5,y+9,w*0.24,2,'#cda889');
-    fill(ctx,x+w-15,y+4,9,6,'#e9c379');
+    fill(ctx,x+3,y+4,w,h,'#34261f66');
+    box(ctx,x,y,w,h,'#506059','#84928b','#30413b');
+    fill(ctx,x+2,y+2,w-4,h-5,'#fff8e8');
+    fill(ctx,x+3,y+3,w-6,1,'#fffdf7');
+    const lineY=y+5;
+    fill(ctx,x+7,lineY,Math.round(w*0.24),2,'#388370');
+    fill(ctx,x+7,lineY+4,Math.round(w*0.30),1,'#a0a89a');
+    if(h>18){
+      fill(ctx,x+7,lineY+8,Math.round(w*0.18),1,'#a0a89a');
+      fill(ctx,x+7,lineY+12,Math.round(w*0.27),1,'#a0a89a');
+    }
+    for(const [offset,color,ink] of [[26,'#e9bb72','#aa733d'],[14,'#b7cde8','#668db4']]){
+      const noteX=x+w-offset, noteY=y+4+(offset===14?1:0);
+      fill(ctx,noteX+1,noteY+1,9,7,'#5b443343');
+      fill(ctx,noteX,noteY,9,7,color);
+      fill(ctx,noteX+2,noteY+3,5,1,ink);
+    }
+    fill(ctx,x+w-20,y+h-2,15,2,'#384440');
+    fill(ctx,x+w-19,y+h-3,5,1,'#7fc1a4');
+    fill(ctx,x+w-12,y+h-3,5,1,'#dea67f');
   }else if(type==='plant'){
     fill(ctx,x+3,y+10,w-5,7,'#89604a');
     fill(ctx,x+5,y+12,w-7,3,'#b47c5c');
