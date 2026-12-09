@@ -35,12 +35,12 @@ Push `main` to GitHub, then connect the repository as a Blueprint in the [Render
 ## Live demo
 
 1. Join as two players. Use WASD or arrow keys to walk in from the entrance. Walk against a wall or desk to demonstrate collision.
-2. Approach the second player. Keep **Nearby** selected in chat and send a message. Select a teammate under **People** to send a direct message. Walk apart while staying in the same room and try again.
+2. Approach the second player. Press **Enter** and send a **Nearby** message. It appears above your avatar. Click a nearby teammate’s avatar or choose them in the chat audience menu to send a direct message. Walk apart while staying in the same room and try again.
 3. Enter the meeting room through the hangout. Switch to **This room** to message its occupants.
 4. Use **E** beside a chair to sit. Press **E** again or move to stand. Near the meeting room whiteboard, use **E** to open its shared notes.
-5. Change availability and confirm the roster and avatar indicator update on both screens. Leave the office to confirm the avatar disappears.
+5. Change availability and confirm the avatar indicator updates on both screens. Leave the office to confirm the avatar disappears.
 
-**Enter** focuses chat, **Esc** collapses it, and the **+** and **−** controls zoom the map. When zoomed in, the camera follows your avatar.
+**Enter** opens chat, **Esc** closes it, and the **+** and **−** controls in the office menu zoom the map. When zoomed in, the camera follows your avatar.
 
 ## Layout and implementation
 
