@@ -47,7 +47,7 @@ export const furniture = [];
 export const spots = [];
 function add(type,x,y,w,h,extra={}) { furniture.push({type,x,y,w,h,...extra}); }
 function seat(id,x,y,facing,style='desk',laptopDistance=24) {
-  add('chair',x-8,y-7,16,14,{facing,style,solid:false});
+  if(style!=='bench') add('chair',x-8,y-7,16,14,{facing,style,solid:false});
   const [dx,dy]=facingVector[facing];
   const work=style==='desk';
   const laptop=work?{x:x+dx*laptopDistance,y:y+dy*laptopDistance}:null;
@@ -66,6 +66,12 @@ for (const [id,cx,top] of [['one',174,152],['two',395,170]]) {
   spots.push({id:id+'-board',kind:'board',x:cx,y:81,label:'Open whiteboard'});
   add('plant',cx-81,61,16,16);
   add('plant',cx+76,365,16,16);
+}
+for(let index=0;index<3;index++){
+  const y=118+index*68;
+  add('bench',79,y,19,38,{solid:false});
+  seat('one-bench-'+index+'-north',90,y+10,'right','bench');
+  seat('one-bench-'+index+'-south',90,y+28,'right','bench');
 }
 add('round',114,539,53,39);
 seat('hangout-n',141,530,'down','lounge');

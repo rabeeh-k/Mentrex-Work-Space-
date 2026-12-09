@@ -71,6 +71,19 @@ function furnish({type,x,y,w,h,facing,style}){
     for(let j=y+21;j<y+h-9;j+=37){
       fill(ctx,x+27,j,4,3,'#c99f74');
     }
+  }else if(type==='bench'){
+    fill(ctx,x+3,y+4,w,h,'#4d302455');
+    for(const legY of [y+3,y+h-3]){
+      fill(ctx,x+3,legY,13,4,'#5a392a');
+    }
+    box(ctx,x,y,w,h,'#b77e4b','#e4b578','#74482d');
+    for(const slat of [5,10,15]){
+      fill(ctx,x+slat,y+2,1,h-4,'#895532');
+      fill(ctx,x+slat+1,y+3,1,h-6,'#d7a369');
+    }
+    fill(ctx,x,y,4,h,'#745039');
+    fill(ctx,x+1,y+1,2,h-2,'#b08054');
+    fill(ctx,x+7,y+8,2,1,'#eac08b');fill(ctx,x+13,y+h-10,2,1,'#eac08b');
   }else if(type==='chair'){
     const lounge=style==='lounge';
     fill(ctx,x+2,y+4,w,h,'#46302749');
@@ -158,13 +171,6 @@ function build(){
     }else{
       fill(ctx,x+2,y,2,h,'#f2cc89');
       fill(ctx,x,y,w,3,'#523b2f');fill(ctx,x,y+h-3,w,3,'#523b2f');
-    }
-  }
-  for(const x of [80,424]){
-    for(let j=0;j<3;j++){
-      const y=118+j*68;
-      box(ctx,x,y,12,34,'#663d31','#a96a4d','#4c3028');
-      for(let b=0;b<4;b++)fill(ctx,x+2,y+5+b*6,8,2,'#cfb79a');
     }
   }
   for(const f of furniture)furnish(f);
