@@ -1,3 +1,5 @@
+import { setupRelay } from './meeting-relay.js';
+
 const $=id=>document.getElementById(id);
 const panel=$('meeting');
 const voice=$('meeting-voice');
@@ -21,14 +23,21 @@ export function setupMeeting(action, sound) {
   localPreview.setAttribute('aria-label','Your camera');
   mediaLayer.append(localPreview);
 
+  const relay=setupRelay((kind,body)=>{
+    const targets=[...peers.values()].filter(peer=>peer.relayed).map(({member})=>({id:member.id,callId:member.callId}));
+    if(!callId||!targets.length) return Promise.resolve();
+    return action('meeting-relay',{kind,body,targets,callId});
+  },message=>{error.textContent=message;});
+
   function render() {
     panel.hidden=!self;
     if(!self) return;
     const live=Boolean(callId);
-    const connected=[...peers.values()].some(({connection})=>connection.connectionState==='connected');
-    const failed=[...peers.values()].some(({connection})=>connection.connectionState==='failed');
+    const connected=[...peers.values()].some(peer=>peer.relayed?peer.receivedAudio:peer.connection.connectionState==='connected');
+    const relaying=[...peers.values()].some(peer=>peer.relayed);
+    const failed=[...peers.values()].some(peer=>!peer.relayed&&peer.connection.connectionState==='failed');
     const subtitle=live
-      ? connected?'Voice connected':failed?'Connection failed. Leave and rejoin voice.':peers.size?'Connecting voice…':'Waiting for someone to join voice…'
+      ? connected?'Voice connected':relaying?'Connecting through the server…':failed?'Connection failed. Leave and rejoin voice.':peers.size?'Connecting voice…':'Waiting for someone to join voice…'
       : room.occupants>1?'Someone is here. Join voice when ready.':'You’re the first one here.';
     const label=partner&&!live?'Join voice when ready.':room.lockOwner?'Locked · '+subtitle:subtitle;
     title.textContent=partner?'Huddle with '+partner.peerName:'Meeting room';
@@ -51,7 +60,10 @@ export function setupMeeting(action, sound) {
     const peer=peers.get(id);
     if(!peer) return;
     peers.delete(id);
+    clearTimeout(peer.relayTimer);
     peer.connection.close();
+    peer.relayImage?.remove();
+    if(![...peers.values()].some(other=>other.relayed)) relay.stop();
     peer.video.srcObject=null;
     peer.video.remove();
     peer.audio.srcObject=null;
@@ -62,6 +74,7 @@ export function setupMeeting(action, sound) {
     generation++;
     callId=null;
     earlySignals.length=0;
+    relay.stop();
     for(const id of peers.keys()) removePeer(id);
     microphone?.stop();
     cameraTrack?.stop();
@@ -83,6 +96,39 @@ export function setupMeeting(action, sound) {
     }));
   }
 
+  function startRelay(peer, notify) {
+    if(!callId||!microphone||peer.relayed||peers.get(peer.member.id)!==peer) return;
+    peer.relayed=true;
+    clearTimeout(peer.relayTimer);
+    peer.video.srcObject=null;
+    peer.audio.srcObject=null;
+    peer.video.style.visibility='hidden';
+    peer.connection.close();
+    peer.relayImage=document.createElement('img');
+    peer.relayImage.alt=peer.member.name+' camera';
+    mediaLayer.append(peer.relayImage);
+    if(notify) send(peer,{type:'relay'}).catch(()=>{});
+    relay.start(microphone,localPreview);
+    render();
+  }
+
+  function receivedRelay(message) {
+    if(!callId||message.targetCall!==callId) return;
+    const member=room.members.find(person=>person.id===message.sender&&person.callId===message.senderCall);
+    if(!member) return;
+    const peer=newPeer(member);
+    startRelay(peer,false);
+    if(message.kind==='audio'){
+      const first=!peer.receivedAudio;
+      peer.receivedAudio=true;
+      relay.play(peer.member.id,message.body);
+      if(first) render();
+    }else if(message.kind==='video'&&member.video&&peer.relayImage){
+      peer.relayImage.src='data:image/jpeg;base64,'+message.body;
+      peer.relayFrameAt=performance.now();
+    }
+  }
+
   function newPeer(member) {
     if(peers.has(member.id)) return peers.get(member.id);
     const connection=new RTCPeerConnection({iceServers});
@@ -94,7 +140,11 @@ export function setupMeeting(action, sound) {
     mediaLayer.append(video,audio);
     const peer={member,connection,video,audio,candidates:[],work:Promise.resolve()};
     peers.set(member.id,peer);
+    peer.relayTimer=setTimeout(()=>{
+      if(connection.connectionState!=='connected') startRelay(peer,true);
+    },8500);
     connection.addEventListener('track',event=>{
+      if(peer.relayed) return;
       const element=event.track.kind==='audio'?audio:video;
       element.srcObject=new MediaStream([event.track]);
       element.play().catch(()=>{
@@ -102,19 +152,32 @@ export function setupMeeting(action, sound) {
       });
     });
     connection.addEventListener('icecandidate',event=>{
-      if(event.candidate&&peers.get(member.id)===peer){
+      if(!peer.relayed&&event.candidate&&peers.get(member.id)===peer){
         send(peer,{type:'ice',candidate:event.candidate.toJSON()}).catch(()=>{});
       }
     });
-    connection.addEventListener('connectionstatechange',render);
+    connection.addEventListener('connectionstatechange',()=>{
+      if(peer.relayed) return;
+      if(connection.connectionState==='failed'){
+        startRelay(peer,true);
+      }else if(connection.connectionState==='connected'){
+        clearTimeout(peer.relayTimer);
+      }else if(connection.connectionState==='disconnected'){
+        clearTimeout(peer.relayTimer);
+        peer.relayTimer=setTimeout(()=>{
+          if(connection.connectionState!=='connected') startRelay(peer,true);
+        },4500);
+      }
+      render();
+    });
     return peer;
   }
 
   function queue(peer, operation) {
     peer.work=peer.work.then(async()=>{
-      if(peers.get(peer.member.id)===peer) await operation();
+      if(!peer.relayed&&peers.get(peer.member.id)===peer) await operation();
     }).catch(()=>{
-      if(peers.get(peer.member.id)===peer) error.textContent='Could not connect to '+peer.member.name+'. Try leaving and rejoining voice.';
+      if(!peer.relayed&&peers.get(peer.member.id)===peer) startRelay(peer,true);
     });
   }
 
@@ -125,8 +188,9 @@ export function setupMeeting(action, sound) {
       if(!members.some(member=>member.id===id&&member.callId===peer.member.callId)) removePeer(id);
     }
     for(const member of members){
-      if(peers.has(member.id)||self>member.id) continue;
+      if(peers.has(member.id)) continue;
       const peer=newPeer(member);
+      if(self>member.id) continue;
       queue(peer,async()=>{
         const {connection}=peer;
         for(const kind of ['audio','video']) connection.addTransceiver(kind,{direction:'sendrecv'});
@@ -146,6 +210,10 @@ export function setupMeeting(action, sound) {
     const member=room.members.find(member=>member.id===message.sender&&member.callId===message.senderCall);
     if(!member) return;
     const peer=newPeer(member);
+    if(message.signal.type==='relay'){
+      startRelay(peer,false);
+      return;
+    }
     queue(peer,async()=>{
       const {connection}=peer;
       if(message.signal.type==='ice'){
@@ -175,6 +243,7 @@ export function setupMeeting(action, sound) {
       error.textContent='Voice requires HTTPS and a browser with microphone support.';
       return;
     }
+    relay.prime();
     joining=true;
     render();
     const attempt=generation;
@@ -223,7 +292,7 @@ export function setupMeeting(action, sound) {
       const previous=cameraTrack;
       cameraTrack=next;
       previous?.stop();
-      await Promise.all([...peers.values()].map(({connection})=>{
+      await Promise.all([...peers.values()].filter(peer=>!peer.relayed).map(({connection})=>{
         const transceiver=connection.getTransceivers().find(item=>item.receiver.track.kind==='video');
         return transceiver?.sender.replaceTrack(cameraTrack);
       }));
@@ -268,16 +337,21 @@ export function setupMeeting(action, sound) {
     const {width,height,scale,x,y}=view;
     const cardWidth=Math.round(Math.max(84,Math.min(140,width*0.14)));
     const cardHeight=Math.round(cardWidth*9/16);
-    const cameras=[[self,localPreview,Boolean(cameraTrack)]];
+    const cameras=[[self,localPreview,Boolean(cameraTrack),false]];
     const placed=[];
     for(const member of room.members){
       const peer=peers.get(member.id);
-      if(peer) cameras.push([member.id,peer.video,member.video]);
+      if(peer?.relayImage){
+        cameras.push([member.id,peer.relayImage,member.video&&performance.now()-peer.relayFrameAt<1400,true]);
+      }else if(peer){
+        cameras.push([member.id,peer.video,member.video,false]);
+      }
     }
-    for(const [id,video,enabled] of cameras){
+    for(const [id,video,enabled,image] of cameras){
       const avatar=sprites.get(id);
       const track=video.srcObject?.getVideoTracks()[0];
-      const ready=enabled&&track?.readyState==='live'&&!track.muted&&video.readyState>=2&&video.videoWidth>0;
+      const ready=enabled&&(image?video.complete&&video.naturalWidth>0:
+        track?.readyState==='live'&&!track.muted&&video.readyState>=2&&video.videoWidth>0);
       const anchorX=avatar?x+avatar.x*scale:0;
       const anchorY=avatar?y+(avatar.y-41)*scale:0;
       if(!avatar||!ready||anchorX<0||anchorX>width||anchorY<0||anchorY>height){
@@ -318,6 +392,7 @@ export function setupMeeting(action, sound) {
       render();
     },
     signal,
+    receivedRelay,
     get locked(){return Boolean(room.lockOwner);},
   };
 }

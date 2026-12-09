@@ -322,6 +322,7 @@ function connect(session){
     if(JSON.parse(event.data).kind==='flush') sound('flush');
   });
   stream.addEventListener('meeting-signal',event=>meeting.signal(JSON.parse(event.data)));
+  stream.addEventListener('meeting-relay',event=>meeting.receivedRelay(JSON.parse(event.data)));
   stream.addEventListener('chat',event=>{
     const message=JSON.parse(event.data);
     rememberBubble(message);

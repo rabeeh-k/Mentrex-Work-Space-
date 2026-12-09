@@ -149,7 +149,7 @@ dialog p { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .sound-toggle { display: flex; align-items: center; gap: 6px; }
-#meeting-media video {
+#meeting-media video, #meeting-media img {
   position: absolute;
   top: 0;
   left: 0;
