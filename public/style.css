@@ -147,3 +147,22 @@ dialog p { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
 }
 #toast:empty { display: none; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.sound-toggle { display: flex; align-items: center; gap: 6px; }
+.meeting {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top));
+  left: max(10px, env(safe-area-inset-left));
+  width: min(370px, calc(100% - 65px));
+  padding: 11px;
+  background: #202020f5;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 4px 18px #0005;
+}
+.meeting h2 { font-size: 15px; }
+#meeting-summary { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
+.meeting-actions, .meeting-videos { display: flex; flex-wrap: wrap; gap: 5px; }
+.meeting-actions button { padding: 6px 8px; font-size: 12px; }
+.meeting-videos video { width: min(155px, 47%); aspect-ratio: 16/9; object-fit: cover; border-radius: 7px; background: #111; margin-top: 5px; }
+.meeting-videos audio { display: none; }

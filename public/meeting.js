@@ -1,0 +1,276 @@
+const $=id=>document.getElementById(id);
+const panel=$('meeting');
+const voice=$('meeting-voice');
+const mute=$('meeting-mute');
+const camera=$('meeting-camera');
+const lock=$('meeting-lock');
+const summary=$('meeting-summary');
+const error=$('meeting-error');
+const tiles=$('meeting-videos');
+
+export function setupMeeting(action, sound) {
+  let self=null, room={lockOwner:null,occupants:0,members:[]};
+  let microphone=null, cameraTrack=null, callId=null, iceServers=[];
+  let joining=false, changingCamera=false, changingLock=false, generation=0;
+  const peers=new Map(), earlySignals=[];
+  const localPreview=document.createElement('video');
+  localPreview.autoplay=localPreview.playsInline=localPreview.muted=true;
+  localPreview.setAttribute('aria-label','Your camera');
+  localPreview.hidden=true;
+  tiles.append(localPreview);
+
+  function render() {
+    panel.hidden=!self;
+    if(!self) return;
+    const live=Boolean(callId);
+    const connected=[...peers.values()].some(({connection})=>connection.connectionState==='connected');
+    const failed=[...peers.values()].some(({connection})=>connection.connectionState==='failed');
+    const subtitle=live
+      ? connected?'Voice connected':failed?'Connection failed. Leave and rejoin voice.':peers.size?'Connecting voice…':'Waiting for someone to join voice…'
+      : room.occupants>1?'Someone is here. Join voice when ready.':'You’re the first one here.';
+    const label=room.lockOwner?'Locked · '+subtitle:subtitle;
+    if(summary.textContent!==label) summary.textContent=label;
+    voice.disabled=joining;
+    voice.textContent=live?'Leave voice':joining?'Joining…':'Join voice';
+    mute.hidden=camera.hidden=!live;
+    mute.textContent=microphone?.enabled?'Mute mic':'Unmute mic';
+    mute.setAttribute('aria-pressed',String(microphone?.enabled===false));
+    camera.disabled=changingCamera;
+    camera.textContent=cameraTrack?'Turn camera off':'Turn camera on';
+    camera.setAttribute('aria-pressed',String(Boolean(cameraTrack)));
+    lock.disabled=changingLock||Boolean(room.lockOwner&&room.lockOwner!==self);
+    lock.textContent=room.lockOwner?'Unlock room':'Lock room';
+    for(const [id,peer] of peers){
+      const video=room.members.find(member=>member.id===id)?.video;
+      peer.video.hidden=!video;
+    }
+  }
+
+  function removePeer(id) {
+    const peer=peers.get(id);
+    if(!peer) return;
+    peers.delete(id);
+    peer.connection.close();
+    peer.video.srcObject=null;
+    peer.video.remove();
+    peer.audio.srcObject=null;
+    peer.audio.remove();
+  }
+
+  function resetMedia() {
+    generation++;
+    callId=null;
+    earlySignals.length=0;
+    for(const id of peers.keys()) removePeer(id);
+    microphone?.stop();
+    cameraTrack?.stop();
+    microphone=cameraTrack=null;
+    localPreview.srcObject=null;
+    localPreview.hidden=true;
+    render();
+  }
+
+  function send(peer, signal) {
+    return action('meeting-signal',{target:peer.member.id,targetCall:peer.member.callId,signal});
+  }
+
+  async function attachTracks(connection) {
+    await Promise.all(connection.getTransceivers().map(transceiver=>{
+      transceiver.direction='sendrecv';
+      const track=transceiver.receiver.track.kind==='audio'?microphone:cameraTrack;
+      return transceiver.sender.replaceTrack(track);
+    }));
+  }
+
+  function newPeer(member) {
+    if(peers.has(member.id)) return peers.get(member.id);
+    const connection=new RTCPeerConnection({iceServers});
+    const video=document.createElement('video');
+    video.autoplay=video.playsInline=video.muted=true;
+    video.setAttribute('aria-label',member.name+' camera');
+    video.hidden=true;
+    const audio=document.createElement('audio');
+    audio.autoplay=true;
+    tiles.append(video,audio);
+    const peer={member,connection,video,audio,candidates:[],work:Promise.resolve()};
+    peers.set(member.id,peer);
+    connection.addEventListener('track',event=>{
+      const element=event.track.kind==='audio'?audio:video;
+      element.srcObject=new MediaStream([event.track]);
+      element.play().catch(()=>{
+        if(element===audio) error.textContent='Audio playback was blocked. Leave and rejoin voice to try again.';
+      });
+    });
+    connection.addEventListener('icecandidate',event=>{
+      if(event.candidate&&peers.get(member.id)===peer){
+        send(peer,{type:'ice',candidate:event.candidate.toJSON()}).catch(()=>{});
+      }
+    });
+    connection.addEventListener('connectionstatechange',render);
+    return peer;
+  }
+
+  function queue(peer, operation) {
+    peer.work=peer.work.then(async()=>{
+      if(peers.get(peer.member.id)===peer) await operation();
+    }).catch(()=>{
+      if(peers.get(peer.member.id)===peer) error.textContent='Could not connect to '+peer.member.name+'. Try leaving and rejoining voice.';
+    });
+  }
+
+  function reconcile() {
+    if(!callId) return;
+    const members=room.members.filter(member=>member.id!==self);
+    for(const [id,peer] of peers){
+      if(!members.some(member=>member.id===id&&member.callId===peer.member.callId)) removePeer(id);
+    }
+    for(const member of members){
+      if(peers.has(member.id)||self>member.id) continue;
+      const peer=newPeer(member);
+      queue(peer,async()=>{
+        const {connection}=peer;
+        for(const kind of ['audio','video']) connection.addTransceiver(kind,{direction:'sendrecv'});
+        await attachTracks(connection);
+        await connection.setLocalDescription();
+        await send(peer,connection.localDescription.toJSON());
+      });
+    }
+  }
+
+  function signal(message) {
+    if(!callId){
+      if(joining&&earlySignals.length<120) earlySignals.push(message);
+      return;
+    }
+    if(message.targetCall!==callId) return;
+    const member=room.members.find(member=>member.id===message.sender&&member.callId===message.senderCall);
+    if(!member) return;
+    const peer=newPeer(member);
+    queue(peer,async()=>{
+      const {connection}=peer;
+      if(message.signal.type==='ice'){
+        if(connection.remoteDescription) await connection.addIceCandidate(message.signal.candidate);
+        else peer.candidates.push(message.signal.candidate);
+        return;
+      }
+      await connection.setRemoteDescription(message.signal);
+      for(const candidate of peer.candidates.splice(0)) await connection.addIceCandidate(candidate);
+      if(message.signal.type==='offer'){
+        await attachTracks(connection);
+        await connection.setLocalDescription();
+        await send(peer,connection.localDescription.toJSON());
+      }
+    });
+  }
+
+  voice.addEventListener('click',async()=>{
+    error.textContent='';
+    if(callId){
+      resetMedia();
+      await action('meeting-media',{mode:'leave'}).catch(failure=>{error.textContent=failure.message;});
+      return;
+    }
+    if(!self||joining) return;
+    if(!navigator.mediaDevices?.getUserMedia||!window.RTCPeerConnection){
+      error.textContent='Voice requires HTTPS and a browser with microphone support.';
+      return;
+    }
+    joining=true;
+    render();
+    const attempt=generation;
+    try{
+      const media=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+      if(generation!==attempt||!self){media.getTracks().forEach(track=>track.stop());return;}
+      [microphone]=media.getAudioTracks();
+      const response=await action('meeting-media',{mode:'join'});
+      if(generation!==attempt||!self) return;
+      callId=response.callId;
+      iceServers=response.iceServers;
+      reconcile();
+      for(const message of earlySignals.splice(0)) signal(message);
+      sound('join');
+    }catch(failure){
+      if(generation===attempt){
+        resetMedia();
+        error.textContent=failure.name==='NotAllowedError'?'Allow microphone access to join voice.':failure.message||'Could not open your microphone.';
+      }
+    }finally{
+      joining=false;
+      render();
+    }
+  });
+
+  mute.addEventListener('click',()=>{
+    if(!microphone) return;
+    microphone.enabled=!microphone.enabled;
+    render();
+  });
+
+  camera.addEventListener('click',async()=>{
+    if(!callId||changingCamera) return;
+    changingCamera=true;
+    error.textContent='';
+    render();
+    const attempt=generation;
+    const requestedCall=callId;
+    let next=null;
+    try{
+      if(!cameraTrack){
+        const media=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640,max:640},height:{ideal:360},frameRate:{ideal:20,max:30}},audio:false});
+        [next]=media.getVideoTracks();
+      }
+      if(generation!==attempt||!callId){next?.stop();return;}
+      const previous=cameraTrack;
+      cameraTrack=next;
+      previous?.stop();
+      await Promise.all([...peers.values()].map(({connection})=>{
+        const transceiver=connection.getTransceivers().find(item=>item.receiver.track.kind==='video');
+        return transceiver?.sender.replaceTrack(cameraTrack);
+      }));
+      if(generation!==attempt) return;
+      localPreview.srcObject=next?new MediaStream([next]):null;
+      localPreview.hidden=!next;
+      await action('meeting-media',{mode:'camera',enabled:Boolean(next),callId:requestedCall});
+    }catch(failure){
+      next?.stop();
+      cameraTrack?.stop();
+      cameraTrack=null;
+      localPreview.srcObject=null;
+      localPreview.hidden=true;
+      if(generation===attempt){
+        action('meeting-media',{mode:'camera',enabled:false,callId:requestedCall}).catch(()=>{});
+        error.textContent=failure.name==='NotAllowedError'?'Allow camera access to turn on video.':failure.message;
+      }
+    }finally{
+      changingCamera=false;
+      render();
+    }
+  });
+
+  lock.addEventListener('click',async()=>{
+    if(!self||changingLock) return;
+    changingLock=true;
+    error.textContent='';
+    render();
+    try{await action('meeting-lock',{locked:!room.lockOwner});}
+    catch(failure){error.textContent=failure.message;}
+    finally{changingLock=false;render();}
+  });
+
+  return {
+    enter(playerId) {
+      if(playerId===self) return;
+      self=playerId;
+      error.textContent='';
+      resetMedia();
+    },
+    update(next) {
+      if(Boolean(room.lockOwner)!==Boolean(next.lockOwner)&&self) sound('lock');
+      room=next;
+      reconcile();
+      render();
+    },
+    signal,
+    get locked(){return Boolean(room.lockOwner);},
+  };
+}

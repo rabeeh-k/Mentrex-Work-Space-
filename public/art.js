@@ -175,7 +175,7 @@ export function avatar(c,x,y,color,{dir='down',moving=false,seat=null,now=0}={})
     if(!side)fill(c,x+1,y-20,2,2,'#382729');
   }
 }
-export function paint(canvas, players, localId, now, zoom=1){
+export function paint(canvas, players, localId, now, zoom=1, meetingLocked=false){
   const {clientWidth:width,clientHeight:height}=canvas;
   if(!width||!height) return;
   const density=window.devicePixelRatio||1;
@@ -201,6 +201,15 @@ export function paint(canvas, players, localId, now, zoom=1){
   c.translate(x,y);
   c.scale(scale,scale);
   c.drawImage(floor,0,0);
+  if(meetingLocked){
+    const [doorX,doorY,doorWidth,doorHeight]=doors[3];
+    fill(c,doorX,doorY,doorWidth,doorHeight,'#873e40');
+    fill(c,doorX+3,doorY,2,doorHeight,'#f2b0a0');
+    c.textAlign='center';c.textBaseline='middle';c.font='bold 9px monospace';
+    fill(c,doorX-48,doorY+10,46,14,'#492826');
+    c.fillStyle='#ffe5db';
+    c.fillText('LOCKED',doorX-25,doorY+17);
+  }
   for(const p of [...players].sort((a,b)=>a.y-b.y)){
     if(p.id===localId){
       ellipse(c,p.x-11,p.y-6,22,12,'#253d39');

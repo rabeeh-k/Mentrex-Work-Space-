@@ -1,5 +1,6 @@
 import { colors, move, nearbyPlayers, nearPlayer, nearSpot, roomName, spawn, speed } from './office.js';
 import { paint } from './art.js';
+import { setupMeeting } from './meeting.js';
 
 const $=id=>document.getElementById(id);
 const join=$('join'), map=$('map'), connection=$('connection'), chatText=$('chat-text');
@@ -43,6 +44,44 @@ async function post(path,data){
   return body;
 }
 const action=(type,data={})=>post('/action',{type,token,...data});
+const soundToggle=$('sound-effects');
+soundToggle.checked=readPreference('sound')!=='off';
+let audioContext, lastFootstep=0;
+const tones={
+  step:[140,95,0.07,0.055],
+  message:[690,985,0.14,0.085],
+  join:[440,650,0.18,0.10],
+  lock:[260,130,0.17,0.10],
+  interact:[390,520,0.12,0.085],
+};
+function unlockAudio(){
+  const Audio=window.AudioContext||window.webkitAudioContext;
+  if(!Audio||!soundToggle.checked) return;
+  audioContext??=new Audio();
+  if(audioContext.state==='suspended') audioContext.resume().catch(()=>{});
+}
+function sound(kind){
+  if(!soundToggle.checked||audioContext?.state!=='running') return;
+  const [start,end,length,volume]=tones[kind];
+  const oscillator=audioContext.createOscillator(), gain=audioContext.createGain();
+  const now=audioContext.currentTime;
+  oscillator.type=kind==='step'?'triangle':'sine';
+  oscillator.frequency.setValueAtTime(start,now);
+  oscillator.frequency.exponentialRampToValueAtTime(end,now+length);
+  gain.gain.setValueAtTime(volume,now);
+  gain.gain.exponentialRampToValueAtTime(0.001,now+length);
+  oscillator.connect(gain).connect(audioContext.destination);
+  oscillator.start(now);
+  oscillator.stop(now+length);
+}
+document.addEventListener('pointerdown',unlockAudio);
+document.addEventListener('keydown',unlockAudio);
+soundToggle.addEventListener('change',()=>{
+  savePreference('sound',soundToggle.checked?'on':'off');
+  if(soundToggle.checked) unlockAudio();
+});
+const meeting=setupMeeting(action,sound);
+
 function direction(){
   return {
     dx:Number(held.has('d'))-Number(held.has('a')),
@@ -145,16 +184,20 @@ function frame(now){
       const magnitude=Math.hypot(dx,dy);
       if(magnitude&&online){
         const stride=speed*elapsed/magnitude;
-        Object.assign(next,move(next,dx*stride,dy*stride));
+        Object.assign(next,move(next,dx*stride,dy*stride,meeting.locked));
         next.moving=next.x!==previous.x||next.y!==previous.y;
         next.dir=dx?(dx<0?'left':'right'):(dy<0?'up':'down');
       }else if(p.seat){
         next.x=p.x;next.y=p.y;
       }
     }
+    if(p.id===player.id&&next.moving&&now-lastFootstep>285){
+      lastFootstep=now;
+      sound('step');
+    }
     sprites.set(p.id,next);return next;
   }):[{...preview,color:chosen}];
-  frameView=paint(map,drawn,player?.id||preview.id,now,zoom);
+  frameView=paint(map,drawn,player?.id||preview.id,now,zoom,meeting.locked);
   if(bubbles.size&&frameView) placeBubbles(now);
   requestAnimationFrame(frame);
 }
@@ -175,6 +218,8 @@ function connect(session){
     const roomChanged=player.room!==current.room;
     player=current;
     if(roomChanged&&board.open) board.close();
+    meeting.enter(online&&player.room==='meeting'?player.id:null);
+    if(roomChanged&&player.room==='meeting') sound('join');
     const activeIds=new Set(players.map(p=>p.id));
     for(const id of sprites.keys()) if(!activeIds.has(id))sprites.delete(id);
     if(status.value!==player.status) status.value=player.status;
@@ -185,7 +230,13 @@ function connect(session){
     wave.hidden=wave.disabled=!online||!target;
     wave.lastElementChild.textContent=target?'Wave to '+target.name:'Wave';
   });
-  stream.addEventListener('chat',event=>rememberBubble(JSON.parse(event.data)));
+  stream.addEventListener('meeting',event=>meeting.update(JSON.parse(event.data)));
+  stream.addEventListener('meeting-signal',event=>meeting.signal(JSON.parse(event.data)));
+  stream.addEventListener('chat',event=>{
+    const message=JSON.parse(event.data);
+    rememberBubble(message);
+    if(message.sender!==player?.id) sound('message');
+  });
   stream.addEventListener('notice',event=>toast(JSON.parse(event.data).text));
   stream.addEventListener('board',event=>{
     const revision=JSON.parse(event.data);
@@ -196,6 +247,7 @@ function connect(session){
   stream.addEventListener('error',()=>{
     release();
     setOnline(false,'Reconnecting');
+    meeting.enter(null);
     interact.hidden=interact.disabled=wave.hidden=wave.disabled=true;
     players=[];
     renderNearby();
@@ -230,6 +282,7 @@ function resetOffice(message='') {
   players=[];
   player=null;
   token=null;
+  meeting.enter(null);
   zoom=1;
   scope.value='nearby';
   showChat(false);
@@ -286,6 +339,7 @@ async function interactWithOffice(){
   if(interact.disabled)return;
   try{
     const info=await action('interact');
+    sound('interact');
     if(info.notice)toast(info.notice);
     if(info.board){
       release();
@@ -368,6 +422,7 @@ window.addEventListener('keyup',event=>{
   if(key&&held.delete(key))sendDirection();
 });
 window.addEventListener('blur',release);
+window.addEventListener('pagehide',()=>meeting.enter(null));
 document.addEventListener('focusin',event=>{if(event.target.matches('input,textarea,select'))release();});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)release();});
 for(const button of document.querySelectorAll('.touch button')){

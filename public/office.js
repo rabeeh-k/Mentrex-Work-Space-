@@ -74,10 +74,12 @@ export function walkable(x,y) {
   return rooms.some(r=>x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h)
     && !obstacles.some(([a,b,w,h])=>x+radius>a&&x-radius<a+w&&y+radius>b&&y-radius<b+h);
 }
-export function move(position,dx,dy) {
+export function move(position,dx,dy,meetingLocked=false) {
   let {x,y}=position;
-  if(walkable(x+dx,y)) x+=dx;
-  if(walkable(x,y+dy)) y+=dy;
+  const blockEntry=meetingLocked&&roomAt(x,y)!=='meeting';
+  const canMove=(a,b)=>walkable(a,b)&&(!blockEntry||roomAt(a,b)!=='meeting');
+  if(canMove(x+dx,y)) x+=dx;
+  if(canMove(x,y+dy)) y+=dy;
   return {x,y};
 }
 export function nearSpot(player, players) {

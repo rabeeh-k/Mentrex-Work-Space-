@@ -34,11 +34,25 @@
             <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
             <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
           </div>
+          <label class="sound-toggle"><input id="sound-effects" type="checkbox" checked> Sound effects</label>
           <button id="invite" type="button">Copy invite link</button>
           <button id="leave" type="button">Leave office</button>
           <p class="keys">WASD to move · E to interact · F to wave</p>
         </div>
       </details>
+
+      <section id="meeting" class="meeting" aria-label="Meeting room controls" hidden>
+        <h2>Meeting room</h2>
+        <p id="meeting-summary" role="status"></p>
+        <div class="meeting-actions">
+          <button id="meeting-voice" type="button" class="primary">Join voice</button>
+          <button id="meeting-mute" type="button" hidden>Mute mic</button>
+          <button id="meeting-camera" type="button" hidden>Turn camera on</button>
+          <button id="meeting-lock" type="button">Lock room</button>
+        </div>
+        <div id="meeting-videos" class="meeting-videos"></div>
+        <p id="meeting-error" class="error" role="alert"></p>
+      </section>
 
       <div class="touch" aria-label="Touch movement controls">
         <button type="button" data-key="w" aria-label="Move up">↑</button>
