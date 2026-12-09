@@ -55,18 +55,23 @@ export function officeServer() {
   let lockOwner=null;
   const doorTimers=doors.map(()=>0);
   const openDoors=doors.map(()=>false);
+  const doorDirections=doors.map(()=>0);
   function updateDoors(now,connected,movements,bathroomOwner) {
     for(const [index,door] of doors.entries()){
       const lockRoom=index===3&&lockOwner?'meeting':index===4&&bathroomOwner?'toilet':null;
       const eligible=player=>!lockRoom||player.room===lockRoom;
-      if(movements.some(({before,player})=>(eligible(before)||eligible(player))&&approachesDoor(door,before,player))
-        ||openDoors[index]&&connected.some(({player})=>eligible(player)&&inDoorway(door,player))){
+      const approach=movements.find(({before,player})=>(eligible(before)||eligible(player))&&approachesDoor(door,before,player));
+      if(approach||openDoors[index]&&connected.some(({player})=>eligible(player)&&inDoorway(door,player))){
         doorTimers[index]=now+620;
       }
       const open=doorTimers[index]>now;
       if(open===openDoors[index]) continue;
       openDoors[index]=open;
-      publish('doors',{index,open});
+      if(open&&approach){
+        const axis=door[2]>door[3]?'y':'x';
+        doorDirections[index]=Math.sign(approach.player[axis]-approach.before[axis]);
+      }
+      publish('doors',{index,open,direction:doorDirections[index]});
     }
   }
   const visible=()=>Array.from(players.values()).filter(session=>session.stream);
@@ -178,7 +183,7 @@ export function officeServer() {
       session.stream=res;
       res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'});
       writeEvent(res,'state',snapshot());
-      writeEvent(res,'doors',{initial:openDoors});
+      writeEvent(res,'doors',{initial:openDoors,directions:doorDirections});
       const meeting=meetingState();
       writeEvent(res,'meeting',session.player.room==='meeting'?meeting:{...meeting,members:[]});
       res.on('close',()=>{

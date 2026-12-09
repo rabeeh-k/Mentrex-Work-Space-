@@ -365,7 +365,7 @@ test('laptop work drains energy, coffee restores it, and bathroom occupancy bloc
   assert.equal(current(guest).room,'toilet');
 });
 
-test('entrance opens for a crossing, stays open in the doorway, and closes once clear',async t=>{
+test('entrance swings away from players approaching from either side and closes once clear',async t=>{
   t.mock.timers.enable({apis:['Date','setInterval'],now:1000});
   const server=officeServer();
   t.after(()=>server.emit('close'));
@@ -374,20 +374,25 @@ test('entrance opens for a crossing, stays open in the doorway, and closes once 
   const stream=request(server,'GET','/events?token='+visitor.token);
   const observerStream=request(server,'GET','/events?token='+observer.token);
   const act=(dy,seq)=>send(server,'/action',{token:visitor.token,type:'move',dx:0,dy,seq});
-  const changes=()=>stream.events('doors').filter(event=>event.index===0).map(event=>event.open);
+  const changes=target=>target.events('doors').filter(event=>event.index===0).map(event=>[event.open,event.direction]);
   assert.deepEqual(stream.events('doors')[0].initial,doors.map(()=>false));
   await act(-1,1);
   t.mock.timers.tick(35);
-  assert.deepEqual(changes(),[true]);
+  assert.deepEqual(changes(stream),[[true,-1]]);
   await act(0,2);
   t.mock.timers.tick(1250);
-  assert.deepEqual(changes(),[true]);
+  assert.deepEqual(changes(stream),[[true,-1]]);
   await act(-1,3);
   t.mock.timers.tick(500);
   await act(0,4);
   t.mock.timers.tick(750);
-  assert.deepEqual(changes(),[true,false]);
-  assert.deepEqual(observerStream.events('doors').filter(event=>event.index===0).map(event=>event.open),[true,false]);
+  assert.deepEqual(changes(stream),[[true,-1],[false,-1]]);
+  await act(1,5);
+  t.mock.timers.tick(500);
+  await act(0,6);
+  t.mock.timers.tick(750);
+  assert.deepEqual(changes(stream),[[true,-1],[false,-1],[true,1],[false,1]]);
+  assert.deepEqual(changes(observerStream),changes(stream));
 });
 
 test('every work chair faces its laptop and both workspace tables have seats at each end',()=>{
