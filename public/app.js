@@ -125,10 +125,11 @@ function positionAvatarMenu(){
     closeAvatarMenu();
     return;
   }
-  const {width,height,x,y,scale}=frameView;
+  const {width,height,project}=frameView;
+  const [anchorX,anchorY]=project(sprite.x,sprite.y-46);
   const panel=$('avatar-actions');
-  const left=Math.max(8,Math.min(width-panel.offsetWidth-8,x+sprite.x*scale-panel.offsetWidth/2));
-  const top=Math.max(8,Math.min(height-panel.offsetHeight-8,y+(sprite.y-46)*scale-panel.offsetHeight));
+  const left=Math.max(8,Math.min(width-panel.offsetWidth-8,anchorX-panel.offsetWidth/2));
+  const top=Math.max(8,Math.min(height-panel.offsetHeight-8,anchorY-panel.offsetHeight));
   panel.style.transform='translate('+Math.round(left)+'px, '+Math.round(top)+'px)';
 }
 function closeAvatarMenu(){
@@ -180,9 +181,9 @@ function placeBubbles(now,cameraTops) {
       bubbles.delete(id);
       continue;
     }
-    const {width,height,scale,x,y}=frameView;
-    const anchorX=x+sprite.x*scale;
-    const anchorY=cameraTops.get(id)??y+(sprite.y-41)*scale;
+    const {width,height,project}=frameView;
+    const [anchorX,nameTop]=project(sprite.x,sprite.y-41);
+    const anchorY=cameraTops.get(id)??nameTop;
     const w=element.offsetWidth, h=element.offsetHeight;
     const left=Math.round(Math.max(8,Math.min(width-w-8,anchorX-w/2)));
     let top=Math.min(height-h-12,anchorY-h-8);
@@ -427,11 +428,11 @@ chatToggle.addEventListener('click',()=>showChat(composer.hidden));
 $('chat-close').addEventListener('click',()=>showChat(false));
 map.addEventListener('click',event=>{
   if(!online||!player||!frameView) return;
-  const {scale,x,y}=frameView;
+  const [worldX,worldY]=frameView.unproject(event.offsetX,event.offsetY);
   const target=nearbyPlayers(player,players).find(person=>{
     const sprite=sprites.get(person.id);
-    return sprite&&Math.abs(event.offsetX-x-sprite.x*scale)<15*scale
-      && Math.abs(event.offsetY-y-(sprite.y-16)*scale)<24*scale;
+    return sprite&&Math.abs(worldX-sprite.x)<15
+      && Math.abs(worldY-(sprite.y-16))<24;
   });
   if(!target){closeAvatarMenu();return;}
   avatarTarget=target;

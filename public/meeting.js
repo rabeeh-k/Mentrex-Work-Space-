@@ -334,7 +334,7 @@ export function setupMeeting(action, sound) {
   function placeCameras(view, sprites) {
     cameraTops.clear();
     if(!cameraTrack&&!peers.size) return cameraTops;
-    const {width,height,scale,x,y}=view;
+    const {width,height,project}=view;
     const cardWidth=Math.round(Math.max(84,Math.min(140,width*0.14)));
     const cardHeight=Math.round(cardWidth*9/16);
     const cameras=[[self,localPreview,Boolean(cameraTrack),false]];
@@ -352,8 +352,7 @@ export function setupMeeting(action, sound) {
       const track=video.srcObject?.getVideoTracks()[0];
       const ready=enabled&&(image?video.complete&&video.naturalWidth>0:
         track?.readyState==='live'&&!track.muted&&video.readyState>=2&&video.videoWidth>0);
-      const anchorX=avatar?x+avatar.x*scale:0;
-      const anchorY=avatar?y+(avatar.y-41)*scale:0;
+      const [anchorX,anchorY]=avatar?project(avatar.x,avatar.y-41):[0,0];
       if(!avatar||!ready||anchorX<0||anchorX>width||anchorY<0||anchorY>height){
         video.style.visibility='hidden';
         continue;
