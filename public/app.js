@@ -26,6 +26,7 @@ const savedColor=readPreference('color');
 let zoom=1, nearbyKey='', frameView;
 let meetingRoom={lockOwner:null,occupants:0,members:[]}, huddle=null, invitation=null, invitationTimer, avatarTarget=null;
 let bathroomLocked=false;
+const defaultDoorDirections=[-1,1,1,1,1];
 const doorTargets=doors.map(()=>0), doorMotion=doors.map(()=>0), doorAngles=doors.map(()=>0);
 let chosen=colors.includes(savedColor)?savedColor:colors[0], player=null, players=[], token, events, online=false, seq=0, activeBoard, toastTimer;
 
@@ -254,9 +255,10 @@ function frame(now){
   }):[{...preview,color:chosen}];
   for(const index of doors.keys()){
     const delta=doorTargets[index]-doorMotion[index];
-    doorMotion[index]+=Math.sign(delta)*Math.min(Math.abs(delta),elapsed*(delta>0?5.4:3.7));
-    const fraction=doorMotion[index];
-    doorAngles[index]=fraction*fraction*(3-2*fraction);
+    const opening=Math.abs(doorTargets[index])>Math.abs(doorMotion[index]);
+    doorMotion[index]+=Math.sign(delta)*Math.min(Math.abs(delta),elapsed*(opening?5.4:3.7));
+    const fraction=Math.abs(doorMotion[index]);
+    doorAngles[index]=Math.sign(doorMotion[index])*fraction*fraction*(3-2*fraction);
   }
   frameView=paint(map,drawn,player?.id||preview.id,now,zoom,{meetingLocked:Boolean(meetingRoom.lockOwner),bathroomLocked,doorAngles});
   if(frameView){
@@ -301,13 +303,15 @@ function connect(session){
     wave.lastElementChild.textContent=target?'Wave to '+target.name:'Wave';
   });
   stream.addEventListener('doors',event=>{
-    const {index,open,initial}=JSON.parse(event.data);
+    const {index,open,direction,initial,directions}=JSON.parse(event.data);
     if(initial){
-      for(const key of doors.keys()) doorTargets[key]=doorMotion[key]=Number(Boolean(initial[key]));
+      for(const key of doors.keys()){
+        doorTargets[key]=doorMotion[key]=initial[key]?(directions?.[key]||defaultDoorDirections[key]):0;
+      }
       return;
     }
     if(!doors[index]||!player) return;
-    doorTargets[index]=Number(Boolean(open));
+    doorTargets[index]=open?(direction||defaultDoorDirections[index]):0;
     const [x,y,w,h]=doors[index];
     if(Math.hypot(player.x-(x+w/2),player.y-(y+h/2))<115) sound(open?'door-open':'door-close');
   });

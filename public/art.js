@@ -130,7 +130,6 @@ function laptop(context,x,y,facing='up') {
   fill(context,-2,5,4,1,'#a5b1b8');
   context.restore();
 }
-const doorSwing=[-1,1,1,-1,1];
 function swingingDoor(c,index,openness,locked){
   const [x,y,w,h]=doors[index];
   const horizontal=w>h, doubleDoor=index===0;
@@ -138,7 +137,7 @@ function swingingDoor(c,index,openness,locked){
   for(const opposite of doubleDoor?[false,true]:[false]){
     c.save();
     c.translate(x+(horizontal?(opposite?w-2:2):w/2),y+(horizontal?h/2:2));
-    const swing=doorSwing[index]*openness*Math.PI*0.48;
+    const swing=(horizontal?openness:-openness)*Math.PI*0.48;
     c.rotate((horizontal?0:Math.PI/2)+(opposite?Math.PI-swing:swing));
     const color=locked?'#883e40':'#805b42';
     fill(c,0,-2,span,4,color);
