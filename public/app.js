@@ -1,4 +1,4 @@
-import { colors, move, nearbyPlayers, nearPlayer, nearSpot, roomName, spawn, speed } from './office.js';
+import { colors, doors, move, nearbyPlayers, nearPlayer, nearSpot, roomName, spawn, speed } from './office.js';
 import { paint } from './art.js';
 import { setupMeeting } from './meeting.js';
 
@@ -26,6 +26,7 @@ const savedColor=readPreference('color');
 let zoom=1, nearbyKey='', frameView;
 let meetingRoom={lockOwner:null,occupants:0,members:[]}, huddle=null, invitation=null, invitationTimer, avatarTarget=null;
 let bathroomLocked=false;
+const doorTargets=doors.map(()=>0), doorMotion=doors.map(()=>0), doorAngles=doors.map(()=>0);
 let chosen=colors.includes(savedColor)?savedColor:colors[0], player=null, players=[], token, events, online=false, seq=0, activeBoard, toastTimer;
 
 const elem=(tag,text,style)=>{
@@ -56,6 +57,8 @@ const tones={
   lock:[260,130,0.17,0.10],
   interact:[390,520,0.12,0.085],
   coffee:[560,320,0.22,0.09],
+  'door-open':[175,330,0.16,0.065],
+  'door-close':[125,58,0.105,0.11],
 };
 function unlockAudio(){
   const Audio=window.AudioContext||window.webkitAudioContext;
@@ -83,7 +86,7 @@ function sound(kind){
   const [start,end,length,volume]=tones[kind];
   const oscillator=audioContext.createOscillator(), gain=audioContext.createGain();
   const now=audioContext.currentTime;
-  oscillator.type=kind==='step'?'triangle':'sine';
+  oscillator.type=kind==='step'||kind.startsWith('door-')?'triangle':'sine';
   oscillator.frequency.setValueAtTime(start,now);
   oscillator.frequency.exponentialRampToValueAtTime(end,now+length);
   gain.gain.setValueAtTime(volume,now);
@@ -234,21 +237,28 @@ function frame(now){
       const {dx,dy}=direction();
       const magnitude=Math.hypot(dx,dy);
       if(magnitude&&online){
+        next.seat=null;
+        next.working=false;
         const stride=speed*elapsed/magnitude;
         Object.assign(next,move(next,dx*stride,dy*stride,Boolean(meetingRoom.lockOwner),bathroomLocked));
         next.moving=next.x!==previous.x||next.y!==previous.y;
         next.dir=dx?(dx<0?'left':'right'):(dy<0?'up':'down');
-      }else if(p.seat){
-        next.x=p.x;next.y=p.y;
       }
     }
+    if(next.seat){next.x=p.x;next.y=p.y;}
     if(p.id===player.id&&next.moving&&now-lastFootstep>285){
       lastFootstep=now;
       sound('step');
     }
     sprites.set(p.id,next);return next;
   }):[{...preview,color:chosen}];
-  frameView=paint(map,drawn,player?.id||preview.id,now,zoom,{meetingLocked:Boolean(meetingRoom.lockOwner),bathroomLocked});
+  for(const index of doors.keys()){
+    const delta=doorTargets[index]-doorMotion[index];
+    doorMotion[index]+=Math.sign(delta)*Math.min(Math.abs(delta),elapsed*(delta>0?5.4:3.7));
+    const fraction=doorMotion[index];
+    doorAngles[index]=fraction*fraction*(3-2*fraction);
+  }
+  frameView=paint(map,drawn,player?.id||preview.id,now,zoom,{meetingLocked:Boolean(meetingRoom.lockOwner),bathroomLocked,doorAngles});
   if(frameView){
     const cameraTops=meeting.placeCameras(frameView,sprites);
     if(bubbles.size) placeBubbles(now,cameraTops);
@@ -289,6 +299,17 @@ function connect(session){
     interact.lastElementChild.textContent=player.working?'Stop work':player.seat?'Stand up':spot?.label||'Interact';
     wave.hidden=wave.disabled=!online||!target;
     wave.lastElementChild.textContent=target?'Wave to '+target.name:'Wave';
+  });
+  stream.addEventListener('doors',event=>{
+    const {index,open,initial}=JSON.parse(event.data);
+    if(initial){
+      for(const key of doors.keys()) doorTargets[key]=doorMotion[key]=Number(Boolean(initial[key]));
+      return;
+    }
+    if(!doors[index]||!player) return;
+    doorTargets[index]=Number(Boolean(open));
+    const [x,y,w,h]=doors[index];
+    if(Math.hypot(player.x-(x+w/2),player.y-(y+h/2))<115) sound(open?'door-open':'door-close');
   });
   stream.addEventListener('meeting',event=>{meetingRoom=JSON.parse(event.data);syncMeeting();});
   stream.addEventListener('near-call',event=>{
@@ -356,6 +377,7 @@ function resetOffice(message='') {
   token=null;
   huddle=null;
   bathroomLocked=false;
+  doorTargets.fill(0);doorMotion.fill(0);doorAngles.fill(0);
   meetingRoom={lockOwner:null,occupants:0,members:[]};
   showInvitation(null);
   closeAvatarMenu();

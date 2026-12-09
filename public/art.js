@@ -1,4 +1,4 @@
-import { doors, furniture, nearPlayer, presence, rooms, size, sleepyEnergy, spots, walls } from './office.js';
+import { doors, facingVector, furniture, nearPlayer, presence, rooms, size, sleepyEnergy, spots, walls } from './office.js';
 
 const floor=document.createElement('canvas');
 floor.width=size.w;floor.height=size.h;
@@ -62,7 +62,7 @@ function wall([x,y,w,h,style]){
     }
   }
 }
-function furnish({type,x,y,w,h,side,style}){
+function furnish({type,x,y,w,h,facing,style}){
   if(type==='desk'){
     fill(ctx,x+4,y+5,w+5,h+5,'#4a2e2555');
     box(ctx,x,y,w,h,'#c58745','#efb96a','#805333');
@@ -75,7 +75,12 @@ function furnish({type,x,y,w,h,side,style}){
     const lounge=style==='lounge';
     fill(ctx,x+2,y+4,w,h,'#46302749');
     box(ctx,x+2,y+1,w-4,h-2,lounge?'#a35935':'#3a403e',lounge?'#d38855':'#606460',lounge?'#733e2a':'#242926');
-    fill(ctx,side===1?x:x+w-3,y+3,3,h-5,lounge?'#793e2b':'#242927');
+    const back=lounge?'#793e2b':'#242927';
+    if(facing==='right'||facing==='left'){
+      fill(ctx,facing==='right'?x:x+w-3,y+3,3,h-5,back);
+    }else{
+      fill(ctx,x+2,facing==='down'?y:y+h-2,w-4,3,back);
+    }
     fill(ctx,x+4,y+h,2,2,'#48382c');fill(ctx,x+w-6,y+h,2,2,'#48382c');
   }else if(type==='meeting'||type==='round'){
     ellipse(ctx,x+4,y+6,w,h,'#5b362d63');
@@ -110,16 +115,38 @@ function furnish({type,x,y,w,h,side,style}){
     fill(ctx,x+6,y+2,3,3,'#6e8d89');
   }
 }
-function laptop(context,x,y,facing='down') {
-  fill(context,x,y,14,12,'#263238');
-  const upper=facing!=='down';
-  const screen=upper?y+1:y+6;
-  const keyboard=upper?y+7:y+1;
-  fill(context,x+2,screen,10,5,'#83c2b9');
-  fill(context,x+3,screen+1,5,1,'#d9f5e8');
-  fill(context,x+1,keyboard,12,4,'#828887');
-  fill(context,x+3,keyboard+1,8,1,'#444c4f');
-  fill(context,x+4,keyboard+3,6,1,'#4a5355');
+function laptop(context,x,y,facing='up') {
+  const angles={up:0,right:Math.PI/2,down:Math.PI,left:-Math.PI/2};
+  context.save();
+  context.translate(x,y);
+  context.rotate(angles[facing]);
+  fill(context,-8,-6,16,13,'#33393e');
+  fill(context,-7,-6,14,7,'#c2cbd0');
+  fill(context,-6,-5,12,5,'#303e4a');
+  fill(context,-5,-4,10,3,'#9ad1c5');
+  fill(context,-7,1,14,6,'#d5dde1');
+  fill(context,-5,2,10,3,'#69747d');
+  for(let key=-4;key<=4;key+=2) fill(context,key,2,1,2,'#353f44');
+  fill(context,-2,5,4,1,'#a5b1b8');
+  context.restore();
+}
+const doorSwing=[-1,1,1,-1,1];
+function swingingDoor(c,index,openness,locked){
+  const [x,y,w,h]=doors[index];
+  const horizontal=w>h, doubleDoor=index===0;
+  const span=((horizontal?w:h)-4)/(doubleDoor?2:1);
+  for(const opposite of doubleDoor?[false,true]:[false]){
+    c.save();
+    c.translate(x+(horizontal?(opposite?w-2:2):w/2),y+(horizontal?h/2:2));
+    const swing=doorSwing[index]*openness*Math.PI*0.48;
+    c.rotate((horizontal?0:Math.PI/2)+(opposite?Math.PI-swing:swing));
+    const color=locked?'#883e40':'#805b42';
+    fill(c,0,-2,span,4,color);
+    fill(c,1,-2,span-2,1,locked?'#edac9f':'#c49c72');
+    fill(c,Math.round(span*0.33),-1,Math.round(span*0.34),2,locked?'#c9776b':'#a2b4a6');
+    fill(c,span-5,-3,3,2,'#edc17d');
+    c.restore();
+  }
 }
 function build(){
   for(const room of rooms)parquet(room);
@@ -142,11 +169,8 @@ function build(){
     }
   }
   for(const f of furniture)furnish(f);
-  for(const spot of spots.filter(spot=>spot.work)){
-    const horizontal=spot.facing==='left'||spot.facing==='right';
-    const x=spot.x+(horizontal?(spot.facing==='right'?26:-26):0);
-    const y=spot.y+(horizontal?0:spot.facing==='down'?18:-19);
-    laptop(ctx,x-7,y-6,spot.facing);
+  for(const {laptop:device,facing} of spots){
+    if(device) laptop(ctx,device.x,device.y,facing);
   }
   for(const r of rooms){
     const [x,y]=r.label;
@@ -165,17 +189,31 @@ function build(){
 build();
 export function avatar(c,x,y,color,{dir='down',moving=false,seat=null,working=false,energy=100,drinking=false,now=0}={}){
   x=Math.round(x);y=Math.round(y);
-  const step=moving ? Math.floor(now/120)%2:0;
-  if(seat)y+=3;
-  ellipse(c,x-8,y-3,16,7,'#30252260');
-  fill(c,x-5,y-7-(step?2:0),4,7,'#283138');
-  fill(c,x+1,y-7+(step?1:0),4,7,'#283138');
-  fill(c,x-5,y-2-(step?2:0),4,2,'#161d24');fill(c,x+1,y-2+(step?1:0),4,2,'#161d24');
+  const [dx,dy]=facingVector[dir]||facingVector.down;
+  const step=moving?Math.floor(now/120)%2:0;
+  if(seat){
+    y+=4;
+    const kneeX=x+dx*5, kneeY=y-3+dy*4;
+    ellipse(c,x-6,y-5,12,5,'#30252260');
+    fill(c,kneeX-4,kneeY-2,8,5,'#283138');
+    if(dx){
+      fill(c,kneeX+dx*2-1,kneeY+1,4,3,'#161d24');
+    }else{
+      fill(c,kneeX-4,kneeY+dy*2,3,3,'#161d24');
+      fill(c,kneeX+1,kneeY+dy*2,3,3,'#161d24');
+    }
+  }else{
+    ellipse(c,x-8,y-3,16,7,'#30252260');
+    fill(c,x-5,y-7-(step?2:0),4,7,'#283138');
+    fill(c,x+1,y-7+(step?1:0),4,7,'#283138');
+    fill(c,x-5,y-2-(step?2:0),4,2,'#161d24');fill(c,x+1,y-2+(step?1:0),4,2,'#161d24');
+  }
   fill(c,x-7,y-16,14,10,'#2b3036');
   fill(c,x-6,y-15,12,8,color);
   fill(c,x-6,y-9,12,2,'#30293e35');
-  const typing=working?Math.floor(now/120)%2:0;
-  fill(c,x-8,y-10-typing,2,3,'#b76f53');fill(c,x+6,y-10-(working?1-typing:0),2,3,'#b76f53');
+  if(!seat||!working){
+    fill(c,x-8,y-10,2,3,'#b76f53');fill(c,x+6,y-10,2,3,'#b76f53');
+  }
   fill(c,x-6,y-26,12,11,'#28262b');
   fill(c,x-5,y-25,10,3,'#4b3536');
   if(dir!=='up'){
@@ -184,6 +222,13 @@ export function avatar(c,x,y,color,{dir='down',moving=false,seat=null,working=fa
     const eyeHeight=energy<=sleepyEnergy?1:2;
     fill(c,x-3+side,y-20,2,eyeHeight,'#382729');
     if(!side)fill(c,x+1,y-20,2,eyeHeight,'#382729');
+  }
+  if(seat&&working){
+    const reach=Math.floor(now/120)%2;
+    for(const side of [-1,1]){
+      const extend=3+(side===1?reach:1-reach);
+      fill(c,x-dy*side*4+dx*extend-1,y-11+dx*side*2+dy*extend,3,3,'#de9975');
+    }
   }
   if(drinking){
     const raised=Math.floor(now/430)%2===0;
@@ -195,7 +240,7 @@ export function avatar(c,x,y,color,{dir='down',moving=false,seat=null,working=fa
     fill(c,cupX+1+steam%2,cupY-2-steam,1,2,'#fff1d8');
   }
 }
-export function paint(canvas, players, localId, now, zoom=1, {meetingLocked=false,bathroomLocked=false}={}){
+export function paint(canvas, players, localId, now, zoom=1, {meetingLocked=false,bathroomLocked=false,doorAngles=[]}={}){
   const {clientWidth:width,clientHeight:height}=canvas;
   if(!width||!height) return;
   const density=window.devicePixelRatio||1;
@@ -221,26 +266,25 @@ export function paint(canvas, players, localId, now, zoom=1, {meetingLocked=fals
   c.translate(x,y);
   c.scale(scale,scale);
   c.drawImage(floor,0,0);
+  for(const index of doors.keys()){
+    swingingDoor(c,index,doorAngles[index]||0,index===3&&meetingLocked||index===4&&bathroomLocked);
+  }
   if(meetingLocked){
-    const [doorX,doorY,doorWidth,doorHeight]=doors[3];
-    fill(c,doorX,doorY,doorWidth,doorHeight,'#873e40');
-    fill(c,doorX+3,doorY,2,doorHeight,'#f2b0a0');
+    const [doorX,doorY]=doors[3];
     c.textAlign='center';c.textBaseline='middle';c.font='bold 9px monospace';
     fill(c,doorX-48,doorY+10,46,14,'#492826');
     c.fillStyle='#ffe5db';
     c.fillText('LOCKED',doorX-25,doorY+17);
   }
   if(bathroomLocked){
-    const [doorX,doorY,doorWidth,doorHeight]=doors[4];
-    fill(c,doorX,doorY,doorWidth,doorHeight,'#873e40');
-    fill(c,doorX,doorY+3,doorWidth,2,'#f2b0a0');
+    const [doorX,doorY]=doors[4];
     c.textAlign='center';c.textBaseline='middle';c.font='bold 8px monospace';
     fill(c,doorX-9,doorY-13,49,12,'#492826');
     c.fillStyle='#ffe5db';
     c.fillText('IN USE',doorX+15,doorY-7);
   }
   for(const p of [...players].sort((a,b)=>a.y-b.y)){
-    if(p.id===localId){
+    if(p.id===localId&&!p.seat){
       ellipse(c,p.x-11,p.y-6,22,12,'#253d39');
       ellipse(c,p.x-9,p.y-4,18,8,'#acf4bf');
     }
@@ -261,7 +305,7 @@ export function paint(canvas, players, localId, now, zoom=1, {meetingLocked=fals
       const bx=Math.round(p.x+8), by=Math.round(p.y-25);
       fill(c,bx,by,20,17,'#fff2d4');
       fill(c,bx,by+11,3,5,'#fff2d4');
-      laptop(c,bx+3,by+2);
+      laptop(c,bx+10,by+8);
       fill(c,bx+4+Math.floor(now/110)%8,by+10,2,1,'#fffabb');
     }
     if(p.energy<=sleepyEnergy&&effect!=='☕'){

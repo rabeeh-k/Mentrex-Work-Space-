@@ -30,36 +30,54 @@ export const walls = [
 export const doors = [
   [138,632,68,8], [216,482,46,8], [456,482,34,8], [274,584,8,34], [454,558,30,8],
 ];
+export const facingVector = {up:[0,-1],down:[0,1],left:[-1,0],right:[1,0]};
+export function approachesDoor([x,y,w,h],previous,next) {
+  const horizontal=w>h;
+  const across=horizontal?'y':'x', along=horizontal?'x':'y';
+  const center=horizontal?y+h/2:x+w/2;
+  const start=horizontal?x:y, length=horizontal?w:h;
+  const before=previous[across]-center, after=next[across]-center;
+  return next[along]>=start&&next[along]<=start+length&&Math.abs(after)<=18
+    && before!==after&&(before*after<=0||Math.abs(after)<Math.abs(before));
+}
+export function inDoorway([x,y,w,h],position) {
+  return position.x>=x&&position.x<=x+w&&position.y>=y&&position.y<=y+h;
+}
 export const furniture = [];
 export const spots = [];
 function add(type,x,y,w,h,extra={}) { furniture.push({type,x,y,w,h,...extra}); }
-function seat(id,x,y,side,style='desk',facing=side===1?'right':'left') {
-  add('chair',x-8,y-7,16,14,{side,style,solid:false});
-  spots.push({id,x,y,kind:'seat',work:style==='desk',facing,label:style==='desk'?'Start work':'Take a seat'});
+function seat(id,x,y,facing,style='desk',laptopDistance=24) {
+  add('chair',x-8,y-7,16,14,{facing,style,solid:false});
+  const [dx,dy]=facingVector[facing];
+  const work=style==='desk';
+  const laptop=work?{x:x+dx*laptopDistance,y:y+dy*laptopDistance}:null;
+  spots.push({id,x,y,kind:'seat',work,facing,laptop,label:work?'Start work':'Take a seat'});
 }
 for (const [id,cx,top] of [['one',174,152],['two',395,170]]) {
   add('desk',cx-29,top,58,196,{room:id});
   for(let i=0;i<5;i++){
     const y=top+20+i*37;
-    seat(id+'-l'+i,cx-43,y,1);
-    seat(id+'-r'+i,cx+43,y,-1);
+    seat(id+'-l'+i,cx-43,y,'right');
+    seat(id+'-r'+i,cx+43,y,'left');
   }
+  seat(id+'-north',cx,top-15,'down');
+  seat(id+'-south',cx,top+211,'up');
   add('board',cx-42,53,84,23);
   spots.push({id:id+'-board',kind:'board',x:cx,y:81,label:'Open whiteboard'});
   add('plant',cx-81,61,16,16);
   add('plant',cx+76,365,16,16);
 }
 add('round',114,539,53,39);
-seat('hangout-n',141,530,0,'lounge');
-seat('hangout-s',140,589,0,'lounge');
-seat('hangout-r',181,558,-1,'lounge');
+seat('hangout-n',141,530,'down','lounge');
+seat('hangout-s',140,589,'up','lounge');
+seat('hangout-r',181,558,'left','lounge');
 add('plant',81,498,15,15);
 add('shelf',84,606,30,19);
 add('meeting',312,549,98,38);
-seat('meeting-a',335,539,0,'desk','down');
-seat('meeting-b',382,539,0,'desk','down');
-seat('meeting-c',335,598,0,'desk','up');
-seat('meeting-d',382,598,0,'desk','up');
+seat('meeting-a',335,539,'down','desk',18);
+seat('meeting-b',382,539,'down','desk',18);
+seat('meeting-c',335,598,'up','desk',18);
+seat('meeting-d',382,598,'up','desk',18);
 add('board',333,610,54,15);
 spots.push({id:'meeting-board',kind:'board',x:359,y:604,label:'Open whiteboard'});
 add('plant',412,611,15,15);
