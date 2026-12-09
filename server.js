@@ -8,6 +8,7 @@ const files = {
   '/': ['index.html','text/html'], '/style.css':['style.css','text/css'],
   '/app.js':['app.js','text/javascript'], '/art.js':['art.js','text/javascript'],
   '/office.js':['office.js','text/javascript'],
+  '/meeting.js':['meeting.js','text/javascript'],
 };
 const clean = (value, limit) => typeof value==='string' ? value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,'').trim().slice(0,limit) : '';
 const writeEvent = (res,name,data) => res.write('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n');
@@ -21,7 +22,7 @@ async function readBody(req) {
   let size=0;
   for await (const chunk of req) {
     size+=chunk.length;
-    if(size>8192) throw new Error('Payload too large.');
+    if(size>32768) throw new Error('Payload too large.');
     chunks.push(chunk);
   }
   const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -29,8 +30,26 @@ async function readBody(req) {
   return body;
 }
 
+function iceServers() {
+  try {
+    const configured=JSON.parse(process.env.MEETING_ICE_SERVERS||'null');
+    if(Array.isArray(configured)&&configured.length) return configured;
+  }catch{}
+  return [{urls:'stun:stun.l.google.com:19302'}];
+}
+function validSignal(signal) {
+  if(!signal||typeof signal!=='object') return false;
+  if(signal.type==='offer'||signal.type==='answer'){
+    return typeof signal.sdp==='string'&&signal.sdp.length<=24_000;
+  }
+  return signal.type==='ice'&&typeof signal.candidate?.candidate==='string'
+    &&signal.candidate.candidate.length<=2048;
+}
+
 export function officeServer() {
   const players=new Map(), boards=new Map();
+  const meetingIce=iceServers();
+  let lockOwner=null;
   const visible=()=>Array.from(players.values()).filter(session=>session.stream);
   const snapshot=()=>visible().map(({player})=>player);
   const entrancePositions=[0,-15,15,-28,28].map(offset=>({...spawn,x:spawn.x+offset}));
@@ -41,6 +60,32 @@ export function officeServer() {
   const publish=(name,data,filter=()=>true)=>{
     for (const {stream,player} of visible()) if(filter(player)&&!stream.writableNeedDrain) writeEvent(stream,name,data);
   };
+  function meetingState() {
+    const room=visible().filter(({player})=>player.room==='meeting');
+    return {
+      lockOwner,
+      occupants:room.length,
+      members:room.filter(({call})=>call).map(({player,call})=>({id:player.id,name:player.name,...call})),
+    };
+  }
+  function publishMeeting() {
+    const state=meetingState();
+    publish('meeting',state,player=>player.room==='meeting');
+    publish('meeting',{...state,members:[]},player=>player.room!=='meeting');
+  }
+  function exitMeeting(session) {
+    const changed=Boolean(session.call)||lockOwner===session.player.id;
+    session.call=null;
+    if(lockOwner===session.player.id) lockOwner=null;
+    return changed;
+  }
+  function updateRoom(session) {
+    const previous=session.player.room;
+    const room=roomAt(session.player.x,session.player.y);
+    session.player.room=room;
+    if(previous==='meeting'&&room!=='meeting') exitMeeting(session);
+    if(room!==previous&&(room==='meeting'||previous==='meeting')) publishMeeting();
+  }
   const server=createServer(async (req,res)=>{
     const url=new URL(req.url,'http://localhost');
     const path=url.pathname;
@@ -51,6 +96,7 @@ export function officeServer() {
         res.writeHead(200,{
           'Content-Type':type+'; charset=utf-8','Cache-Control':'no-cache',
           'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
+          'Permissions-Policy':'microphone=(self), camera=(self)',
           'Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
         });
         res.end(contents);
@@ -65,12 +111,16 @@ export function officeServer() {
       session.stream=res;
       res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'});
       writeEvent(res,'state',snapshot());
+      const meeting=meetingState();
+      writeEvent(res,'meeting',session.player.room==='meeting'?meeting:{...meeting,members:[]});
       res.on('close',()=>{
         if(session.stream!==res) return;
         session.stream=null;
         session.disconnected=Date.now();
         session.dx=session.dy=0;
         session.player.seat=null;
+        exitMeeting(session);
+        if(session.player.room==='meeting') publishMeeting();
       });
       return;
     }
@@ -84,7 +134,7 @@ export function officeServer() {
         const token=randomUUID();
         const color=colors.includes(data.color)?data.color:colors[players.size%colors.length];
         const player={id:randomUUID(),name,color,...entrancePosition(),room:'entry',dir:'down',moving:false,seat:null,status:'Available',effect:null};
-        players.set(token,{player,seq:-1,dx:0,dy:0,lastInput:0,lastAction:0,disconnected:Date.now(),stream:null});
+        players.set(token,{player,seq:-1,dx:0,dy:0,lastInput:0,lastAction:0,disconnected:Date.now(),stream:null,call:null,signalWindow:0,signalCount:0});
         return json(res,200,{token,player});
       }
       const session=players.get(data.token);
@@ -92,6 +142,8 @@ export function officeServer() {
       const {player}=session;
       if(data.type==='leave'){
         players.delete(data.token);
+        exitMeeting(session);
+        if(player.room==='meeting') publishMeeting();
         session.stream.end();
         return json(res,200,{ok:true});
       }
@@ -107,11 +159,49 @@ export function officeServer() {
         }
         return json(res,200,{ok:true});
       }
+      if(data.type==='meeting-signal'){
+        if(player.room!=='meeting'||!session.call) return json(res,403,{error:'Join the meeting call first.'});
+        const target=visible().find(peer=>peer.player.id===data.target&&peer.player.room==='meeting'&&peer.call?.callId===data.targetCall);
+        if(!target?.call||target===session) return json(res,409,{error:'That participant left the call.'});
+        if(!validSignal(data.signal)) return json(res,400,{error:'Invalid call signal.'});
+        const now=Date.now();
+        if(now-session.signalWindow>10_000){session.signalWindow=now;session.signalCount=0;}
+        if(++session.signalCount>120) return json(res,429,{error:'Too many call signals.'});
+        writeEvent(target.stream,'meeting-signal',{
+          sender:player.id,senderCall:session.call.callId,targetCall:target.call.callId,signal:data.signal,
+        });
+        return json(res,200,{ok:true});
+      }
+      if(data.type==='meeting-media'){
+        if(!['join','leave','camera'].includes(data.mode)) return json(res,400,{error:'Invalid media action.'});
+        if(data.mode==='leave'){
+          session.call=null;
+          publishMeeting();
+          return json(res,200,{ok:true});
+        }
+        if(player.room!=='meeting') return json(res,403,{error:'Enter the meeting room first.'});
+        if(data.mode==='join'){
+          const members=meetingState().members;
+          if(!session.call&&members.length>=6) return json(res,409,{error:'The call already has six participants.'});
+          session.call??={callId:randomUUID(),video:false};
+        }else{
+          if(!session.call||data.callId!==session.call.callId||typeof data.enabled!=='boolean') return json(res,400,{error:'Join voice before changing the camera.'});
+          session.call.video=data.enabled;
+        }
+        publishMeeting();
+        return json(res,200,{callId:session.call.callId,iceServers:meetingIce});
+      }
       const now=Date.now();
       if(now-session.lastAction<250) return json(res,429,{error:'Try again in a moment.'});
       session.lastAction=now;
       const all=snapshot();
-      if(data.type==='chat'){
+      if(data.type==='meeting-lock'){
+        if(player.room!=='meeting') return json(res,403,{error:'Enter the meeting room to change its lock.'});
+        if(typeof data.locked!=='boolean') return json(res,400,{error:'Invalid lock action.'});
+        if(lockOwner&&lockOwner!==player.id) return json(res,409,{error:'The person who locked the room can unlock it.'});
+        lockOwner=data.locked?player.id:null;
+        publishMeeting();
+      }else if(data.type==='chat'){
         const message=clean(data.text,240);
         if(!message) return json(res,400,{error:'Enter a message.'});
         const scope=data.scope??'nearby';
@@ -142,9 +232,12 @@ export function officeServer() {
         if(player.seat){player.seat=null;return json(res,200,{ok:true});}
         const spot=nearSpot(player,all);
         if(!spot) return json(res,409,{error:'Move closer to an available spot.'});
+        if(lockOwner&&player.room!=='meeting'&&roomAt(spot.x,spot.y)==='meeting'){
+          return json(res,409,{error:'The meeting room is locked.'});
+        }
         if(spot.kind==='seat'){
           player.x=spot.x;player.y=spot.y;player.seat=spot.id;player.moving=false;
-          player.room=roomAt(spot.x,spot.y);
+          updateRoom(session);
         }else if(spot.kind==='coffee'){
           player.effect={text:'☕',until:now+3800};
           return json(res,200,{notice:'Coffee ready'});
@@ -180,11 +273,11 @@ export function officeServer() {
       if(dx||dy){
         player.seat=null;
         const scale=speed/30/Math.hypot(dx,dy);
-        const next=move(player,dx*scale,dy*scale);
+        const next=move(player,dx*scale,dy*scale,Boolean(lockOwner));
         player.moving=player.x!==next.x||player.y!==next.y;
         player.x=next.x;player.y=next.y;
         player.dir=dx?(dx<0?'left':'right'):(dy<0?'up':'down');
-        player.room=roomAt(player.x,player.y);
+        updateRoom(session);
       }
     }
     if(++ticks%2===0) publish('state',snapshot());

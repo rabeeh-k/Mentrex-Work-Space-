@@ -42,12 +42,20 @@ Push `main` to GitHub, then connect the repository as a Blueprint in the [Render
 
 **Enter** opens chat, **Esc** closes it, and the **+** and **−** controls in the office menu zoom the map. When zoomed in, the camera follows your avatar.
 
+## Meeting room
+
+Walk in and select **Join voice**. Each player grants microphone permission for their own browser. Use the camera and mute controls during the call. The call ends for a player when they leave the room or disconnect. At most six players can join one call.
+
+Any occupant can lock an open room. The player who locked it can unlock it, and leaving or disconnecting releases the lock automatically. Existing occupants can still walk out. Sound effects can be muted from the office menu.
+
+Voice and video use WebRTC in an HTTPS browser (localhost also works). The default STUN configuration supports direct connections. Networks that block direct connections may require a TURN relay. Set `MEETING_ICE_SERVERS` on the server to a JSON array of WebRTC ICE server objects to supply your relay. That configuration is returned to participants' browsers, so use browser-scoped relay credentials.
+
 ## Layout and implementation
 
 - `public/office.js` contains the shared floor plan, obstacles, doorways, and interaction points.
 - `public/art.js` draws original Canvas pixel art. No external art is bundled.
 - `public/app.js` handles movement prediction, remote interpolation, camera, and controls.
-- `server.js` owns movement, presence, seating, and chat audiences. Transport currently uses JSON requests and Server-Sent Events. Socket.IO and proximity voice are pending.
+- `server.js` owns movement, presence, seating, and chat audiences. Transport currently uses JSON requests and Server-Sent Events. Meeting-room calls use WebRTC with scoped signaling over the existing transport. Socket.IO is pending.
 
 The map connects the south entrance to the hangout. The hangout leads east to the meeting room and north to a shared passage between the two workspaces. The passage also connects to the kitchen, which leads to the toilet. The layout uses estimated dimensions, and the kitchen and toilet fixtures are inferred. Confirm room and furniture placement against the physical office before the final demo.
 

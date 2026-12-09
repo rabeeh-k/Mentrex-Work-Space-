@@ -199,3 +199,58 @@ test('meeting notes are shared and concurrent edits cannot overwrite newer notes
   t.mock.timers.tick(275);
   assert.equal((await open(b)).text,'Review the demo');
 });
+
+test('meeting lock blocks entry and call signals stay between current participants',async t=>{
+  t.mock.timers.enable({apis:['Date','setInterval'],now:1000});
+  const server=officeServer();
+  t.after(()=>server.emit('close'));
+  const clients=[];
+  for(const name of ['Host','Guest','Outside']){
+    const session=await send(server,'/join',{name});
+    clients.push({...session,seq:0,stream:request(server,'GET','/events?token='+session.token)});
+  }
+  const [host,guest,outside]=clients;
+  const act=(client,body,status)=>send(server,'/action',{token:client.token,...body},status);
+  const state=client=>client.stream.events('meeting').at(-1);
+  async function step(client,dx,dy,ticks){
+    await act(client,{type:'move',seq:++client.seq,dx,dy});
+    t.mock.timers.tick(ticks*1000/30+1);
+  }
+  await step(host,0,-1,10);
+  await step(host,1,0,17);
+  await step(host,1,0,17);
+  await step(host,0,0,2);
+  assert.equal(state(host).occupants,1);
+  await act(host,{type:'meeting-lock',locked:true});
+  assert.equal(state(outside).lockOwner,host.player.id);
+  await step(guest,0,-1,10);
+  await step(guest,1,0,20);
+  await step(guest,1,0,20);
+  await step(guest,0,0,2);
+  assert.equal(state(guest).occupants,1);
+  assert.equal(guest.stream.events('state').at(-1).find(p=>p.id===guest.player.id).room,'hangout');
+  await act(guest,{type:'meeting-media',mode:'join'},403);
+  await act(host,{type:'meeting-lock',locked:false});
+  await step(guest,1,0,8);
+  await step(guest,0,0,2);
+  assert.equal(state(host).occupants,2);
+
+  const {callId:hostCall}=await act(host,{type:'meeting-media',mode:'join'});
+  const {callId:guestCall}=await act(guest,{type:'meeting-media',mode:'join'});
+  assert.equal(state(host).members.length,2);
+  assert.deepEqual(state(outside).members,[]);
+  const offer={type:'offer',sdp:'v=0\r\n'};
+  await act(host,{type:'meeting-signal',target:guest.player.id,targetCall:guestCall,signal:offer});
+  assert.deepEqual(guest.stream.events('meeting-signal').at(-1),{
+    sender:host.player.id,senderCall:hostCall,targetCall:guestCall,signal:offer,
+  });
+  assert.deepEqual(outside.stream.events('meeting-signal'),[]);
+  await act(outside,{type:'meeting-signal',target:guest.player.id,targetCall:guestCall,signal:offer},403);
+  await act(guest,{type:'meeting-media',mode:'camera',enabled:true,callId:guestCall});
+  assert.equal(state(host).members.find(member=>member.id===guest.player.id).video,true);
+  await act(host,{type:'meeting-lock',locked:true});
+  host.stream.emit('close');
+  assert.equal(state(guest).lockOwner,null);
+  assert.deepEqual(state(guest).members.map(member=>member.id),[guest.player.id]);
+  await act(guest,{type:'meeting-signal',target:host.player.id,targetCall:hostCall,signal:offer},409);
+});
