@@ -24,6 +24,8 @@ const keyMap={arrowup:'w',arrowleft:'a',arrowdown:'s',arrowright:'d',w:'w',a:'a'
 const held=new Set(), sprites=new Map();
 const savedColor=readPreference('color');
 let zoom=1, nearbyKey='', frameView;
+let meetingRoom={lockOwner:null,occupants:0,members:[]}, huddle=null, invitation=null, invitationTimer, avatarTarget=null;
+let bathroomLocked=false;
 let chosen=colors.includes(savedColor)?savedColor:colors[0], player=null, players=[], token, events, online=false, seq=0, activeBoard, toastTimer;
 
 const elem=(tag,text,style)=>{
@@ -53,6 +55,7 @@ const tones={
   join:[440,650,0.18,0.10],
   lock:[260,130,0.17,0.10],
   interact:[390,520,0.12,0.085],
+  coffee:[560,320,0.22,0.09],
 };
 function unlockAudio(){
   const Audio=window.AudioContext||window.webkitAudioContext;
@@ -62,6 +65,21 @@ function unlockAudio(){
 }
 function sound(kind){
   if(!soundToggle.checked||audioContext?.state!=='running') return;
+  if(kind==='flush'){
+    const length=Math.round(audioContext.sampleRate*0.8);
+    const buffer=audioContext.createBuffer(1,length,audioContext.sampleRate);
+    const samples=buffer.getChannelData(0);
+    let previous=0;
+    for(let i=0;i<length;i++){
+      previous=(previous+(Math.random()*2-1)*0.13)/1.13;
+      samples[i]=previous*0.7*Math.sin(Math.PI*i/length)**1.4;
+    }
+    const source=audioContext.createBufferSource();
+    source.buffer=buffer;
+    source.connect(audioContext.destination);
+    source.start();
+    return;
+  }
   const [start,end,length,volume]=tones[kind];
   const oscillator=audioContext.createOscillator(), gain=audioContext.createGain();
   const now=audioContext.currentTime;
@@ -81,6 +99,39 @@ soundToggle.addEventListener('change',()=>{
   if(soundToggle.checked) unlockAudio();
 });
 const meeting=setupMeeting(action,sound);
+function syncMeeting(){
+  meeting.enter(online&&(player?.room==='meeting'||huddle)?player?.id:null,huddle);
+  meeting.update(huddle||meetingRoom);
+}
+function showInvitation(next){
+  clearTimeout(invitationTimer);
+  invitation=next;
+  $('huddle-invite').hidden=!next;
+  if(next){
+    $('huddle-invite-name').textContent=next.name+' invited you to a call.';
+    invitationTimer=setTimeout(()=>showInvitation(null),Math.max(0,next.until-Date.now()));
+    sound('message');
+  }
+}
+function positionAvatarMenu(){
+  if(!avatarTarget) return;
+  const target=players.find(p=>p.id===avatarTarget.id);
+  const sprite=sprites.get(avatarTarget.id);
+  if(!target||!sprite||!player||!nearbyPlayers(player,[target]).length){
+    closeAvatarMenu();
+    return;
+  }
+  const {width,height,x,y,scale}=frameView;
+  const panel=$('avatar-actions');
+  const left=Math.max(8,Math.min(width-panel.offsetWidth-8,x+sprite.x*scale-panel.offsetWidth/2));
+  const top=Math.max(8,Math.min(height-panel.offsetHeight-8,y+(sprite.y-46)*scale-panel.offsetHeight));
+  panel.style.transform='translate('+Math.round(left)+'px, '+Math.round(top)+'px)';
+}
+function closeAvatarMenu(){
+  avatarTarget=null;
+  $('avatar-actions').hidden=true;
+}
+
 
 function direction(){
   return {
@@ -184,7 +235,7 @@ function frame(now){
       const magnitude=Math.hypot(dx,dy);
       if(magnitude&&online){
         const stride=speed*elapsed/magnitude;
-        Object.assign(next,move(next,dx*stride,dy*stride,meeting.locked));
+        Object.assign(next,move(next,dx*stride,dy*stride,Boolean(meetingRoom.lockOwner),bathroomLocked));
         next.moving=next.x!==previous.x||next.y!==previous.y;
         next.dir=dx?(dx<0?'left':'right'):(dy<0?'up':'down');
       }else if(p.seat){
@@ -197,10 +248,11 @@ function frame(now){
     }
     sprites.set(p.id,next);return next;
   }):[{...preview,color:chosen}];
-  frameView=paint(map,drawn,player?.id||preview.id,now,zoom,meeting.locked);
+  frameView=paint(map,drawn,player?.id||preview.id,now,zoom,{meetingLocked:Boolean(meetingRoom.lockOwner),bathroomLocked});
   if(frameView){
     const cameraTops=meeting.placeCameras(frameView,sprites);
     if(bubbles.size) placeBubbles(now,cameraTops);
+    positionAvatarMenu();
   }
   requestAnimationFrame(frame);
 }
@@ -220,8 +272,13 @@ function connect(session){
     if(!current)return;
     const roomChanged=player.room!==current.room;
     player=current;
+    bathroomLocked=players.some(person=>person.room==='toilet');
     if(roomChanged&&board.open) board.close();
-    meeting.enter(online&&player.room==='meeting'?player.id:null);
+    if(roomChanged) syncMeeting();
+    if($('energy').value!==player.energy){
+      $('energy').value=player.energy;
+      $('energy-value').textContent=player.energy+'%';
+    }
     if(roomChanged&&player.room==='meeting') sound('join');
     const activeIds=new Set(players.map(p=>p.id));
     for(const id of sprites.keys()) if(!activeIds.has(id))sprites.delete(id);
@@ -229,11 +286,20 @@ function connect(session){
     renderNearby();
     const spot=nearSpot(player,players), target=nearPlayer(player,players);
     interact.hidden=interact.disabled=!online||(!spot&&!player.seat);
-    interact.lastElementChild.textContent=player.seat?'Stand up':spot?.label||'Interact';
+    interact.lastElementChild.textContent=player.working?'Stop work':player.seat?'Stand up':spot?.label||'Interact';
     wave.hidden=wave.disabled=!online||!target;
     wave.lastElementChild.textContent=target?'Wave to '+target.name:'Wave';
   });
-  stream.addEventListener('meeting',event=>meeting.update(JSON.parse(event.data)));
+  stream.addEventListener('meeting',event=>{meetingRoom=JSON.parse(event.data);syncMeeting();});
+  stream.addEventListener('near-call',event=>{
+    huddle=JSON.parse(event.data);
+    showInvitation(null);
+    syncMeeting();
+  });
+  stream.addEventListener('near-call-invite',event=>showInvitation(JSON.parse(event.data)));
+  stream.addEventListener('office-sound',event=>{
+    if(JSON.parse(event.data).kind==='flush') sound('flush');
+  });
   stream.addEventListener('meeting-signal',event=>meeting.signal(JSON.parse(event.data)));
   stream.addEventListener('chat',event=>{
     const message=JSON.parse(event.data);
@@ -250,6 +316,9 @@ function connect(session){
   stream.addEventListener('error',()=>{
     release();
     setOnline(false,'Reconnecting');
+    huddle=null;
+    showInvitation(null);
+    closeAvatarMenu();
     meeting.enter(null);
     interact.hidden=interact.disabled=wave.hidden=wave.disabled=true;
     players=[];
@@ -285,6 +354,11 @@ function resetOffice(message='') {
   players=[];
   player=null;
   token=null;
+  huddle=null;
+  bathroomLocked=false;
+  meetingRoom={lockOwner:null,occupants:0,members:[]};
+  showInvitation(null);
+  closeAvatarMenu();
   meeting.enter(null);
   zoom=1;
   scope.value='nearby';
@@ -332,17 +406,43 @@ map.addEventListener('click',event=>{
     return sprite&&Math.abs(event.offsetX-x-sprite.x*scale)<15*scale
       && Math.abs(event.offsetY-y-(sprite.y-16)*scale)<24*scale;
   });
-  if(target){
-    scope.value='direct:'+target.id;
-    updateAudience();
-    showChat(true);
-  }
+  if(!target){closeAvatarMenu();return;}
+  avatarTarget=target;
+  $('avatar-action-name').textContent=target.name;
+  $('avatar-actions').hidden=false;
+  positionAvatarMenu();
 });
+$('avatar-message').addEventListener('click',()=>{
+  if(!avatarTarget) return;
+  scope.value='direct:'+avatarTarget.id;
+  closeAvatarMenu();
+  updateAudience();
+  showChat(true);
+});
+$('avatar-call').addEventListener('click',async()=>{
+  if(!avatarTarget) return;
+  const target=avatarTarget;
+  closeAvatarMenu();
+  try{
+    await action('near-call-invite',{target:target.id});
+    toast('Call invitation sent to '+target.name);
+  }catch(error){toast(error.message);}
+});
+for(const [id,accept] of [['huddle-accept',true],['huddle-decline',false]]){
+  $(id).addEventListener('click',async()=>{
+    if(!invitation) return;
+    const {from}=invitation;
+    showInvitation(null);
+    document.activeElement?.blur();
+    try{await action('near-call-reply',{from,accept});}
+    catch(error){toast(error.message);}
+  });
+}
 async function interactWithOffice(){
   if(interact.disabled)return;
   try{
     const info=await action('interact');
-    sound('interact');
+    sound(info.notice?.startsWith('Coffee')?'coffee':'interact');
     if(info.notice)toast(info.notice);
     if(info.board){
       release();
@@ -354,7 +454,7 @@ async function interactWithOffice(){
     }
   }catch(error){toast(error.message);}
 }
-interact.addEventListener('click',interactWithOffice);
+interact.addEventListener('click',()=>{interact.blur();interactWithOffice();});
 wave.addEventListener('click',()=>action('wave').catch(error=>toast(error.message)));
 status.addEventListener('change',()=>action('status',{status:status.value}).catch(error=>{
   status.value=player.status;toast(error.message);
@@ -407,16 +507,18 @@ $('invite').addEventListener('click',async()=>{
 $('invite-close').addEventListener('click',()=>$('invite-dialog').close());
 window.addEventListener('keydown',event=>{
   if(event.key==='Escape'&&!document.querySelector('dialog[open]')){
-    if(!composer.hidden) showChat(false);
+    if(avatarTarget) closeAvatarMenu();
+    else if(!composer.hidden) showChat(false);
     else if(menu.open){menu.open=false;document.activeElement?.blur();}
     return;
   }
-  if(!online||event.metaKey||event.ctrlKey||event.altKey||document.querySelector('dialog[open]')||event.target.matches('input,textarea,select,button,summary'))return;
+  if(!online||event.metaKey||event.ctrlKey||event.altKey||document.querySelector('dialog[open]')||event.target.matches('input,textarea,select'))return;
   const key=event.key.toLowerCase();
   if(keyMap[key]){
     event.preventDefault();
     if(!held.has(keyMap[key])){held.add(keyMap[key]);sendDirection();}
-  }else if(!event.repeat&&key==='e')interactWithOffice();
+  }else if(event.target.matches('button,summary'))return;
+  else if(!event.repeat&&key==='e')interactWithOffice();
   else if(!event.repeat&&key==='f'&&!wave.disabled)wave.click();
   else if(key==='enter'){event.preventDefault();showChat(true);}
 });

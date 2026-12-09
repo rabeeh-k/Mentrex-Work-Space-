@@ -1,6 +1,7 @@
 export const size = { w: 576, h: 696 };
 export const radius = 6;
 export const speed = 128;
+export const sleepyEnergy = 28;
 export const colors = ['#73dec1', '#f7bc75', '#c5a7ff', '#8bbdff', '#f08da7', '#d4ed83'];
 export const presence = {
   Available: '#83e3b0', Busy: '#ffd082', 'Do Not Disturb': '#ff8c99', Away: '#a5a9b1',
@@ -14,7 +15,7 @@ export const rooms = [
   { id:'hangout', name:'Hangout', type:'Coffee & conversation', x:72,y:486,w:206,h:150, color:'#cd9063', label:[171,512], entry:[171,611] },
   { id:'meeting', name:'Meeting room', type:'Shared whiteboard', x:278,y:486,w:160,h:150, color:'#d3a26b', label:[358,512], entry:[300,605] },
   { id:'kitchen', name:'Kitchen', type:'Coffee counter', x:438,y:486,w:66,h:76, color:'#b9b6a1', label:[471,506], entry:[472,527] },
-  { id:'toilet', name:'Toilet', type:'Amenities', x:438,y:562,w:66,h:74, color:'#a8bab4', label:[468,584], entry:[466,595] },
+  { id:'toilet', name:'Bathroom', type:'Amenities', x:438,y:562,w:66,h:74, color:'#a8bab4', label:[468,584], entry:[466,595] },
   { id:'entry', name:'Entrance', x:137,y:629,w:70,h:41, color:'#a5866b', label:[172,682], entry:[172,644] },
 ];
 export const walls = [
@@ -32,9 +33,9 @@ export const doors = [
 export const furniture = [];
 export const spots = [];
 function add(type,x,y,w,h,extra={}) { furniture.push({type,x,y,w,h,...extra}); }
-function seat(id,x,y,side,style='desk') {
+function seat(id,x,y,side,style='desk',facing=side===1?'right':'left') {
   add('chair',x-8,y-7,16,14,{side,style,solid:false});
-  spots.push({id,x,y,kind:'seat',label:style==='desk'?'Sit at desk':'Take a seat'});
+  spots.push({id,x,y,kind:'seat',work:style==='desk',facing,label:style==='desk'?'Start work':'Take a seat'});
 }
 for (const [id,cx,top] of [['one',174,152],['two',395,170]]) {
   add('desk',cx-29,top,58,196,{room:id});
@@ -55,10 +56,10 @@ seat('hangout-r',181,558,-1,'lounge');
 add('plant',81,498,15,15);
 add('shelf',84,606,30,19);
 add('meeting',312,549,98,38);
-seat('meeting-a',335,539,0);
-seat('meeting-b',382,539,0);
-seat('meeting-c',335,598,0);
-seat('meeting-d',382,598,0);
+seat('meeting-a',335,539,0,'desk','down');
+seat('meeting-b',382,539,0,'desk','down');
+seat('meeting-c',335,598,0,'desk','up');
+seat('meeting-d',382,598,0,'desk','up');
 add('board',333,610,54,15);
 spots.push({id:'meeting-board',kind:'board',x:359,y:604,label:'Open whiteboard'});
 add('plant',412,611,15,15);
@@ -74,10 +75,14 @@ export function walkable(x,y) {
   return rooms.some(r=>x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h)
     && !obstacles.some(([a,b,w,h])=>x+radius>a&&x-radius<a+w&&y+radius>b&&y-radius<b+h);
 }
-export function move(position,dx,dy,meetingLocked=false) {
+export function move(position,dx,dy,meetingLocked=false,bathroomLocked=false) {
   let {x,y}=position;
-  const blockEntry=meetingLocked&&roomAt(x,y)!=='meeting';
-  const canMove=(a,b)=>walkable(a,b)&&(!blockEntry||roomAt(a,b)!=='meeting');
+  const start=roomAt(x,y);
+  const canMove=(a,b)=>{
+    if(!walkable(a,b)) return false;
+    const room=roomAt(a,b);
+    return room===start||!(room==='meeting'&&meetingLocked||room==='toilet'&&bathroomLocked);
+  };
   if(canMove(x+dx,y)) x+=dx;
   if(canMove(x,y+dy)) y+=dy;
   return {x,y};

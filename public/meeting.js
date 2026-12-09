@@ -4,12 +4,14 @@ const voice=$('meeting-voice');
 const mute=$('meeting-mute');
 const camera=$('meeting-camera');
 const lock=$('meeting-lock');
+const end=$('huddle-end');
+const title=$('meeting-title');
 const summary=$('meeting-summary');
 const error=$('meeting-error');
 const mediaLayer=$('meeting-media');
 
 export function setupMeeting(action, sound) {
-  let self=null, room={lockOwner:null,occupants:0,members:[]};
+  let self=null, partner=null, room={lockOwner:null,occupants:0,members:[]};
   let microphone=null, cameraTrack=null, callId=null, iceServers=[];
   let joining=false, changingCamera=false, changingLock=false, generation=0;
   const peers=new Map(), earlySignals=[];
@@ -28,7 +30,10 @@ export function setupMeeting(action, sound) {
     const subtitle=live
       ? connected?'Voice connected':failed?'Connection failed. Leave and rejoin voice.':peers.size?'Connecting voice…':'Waiting for someone to join voice…'
       : room.occupants>1?'Someone is here. Join voice when ready.':'You’re the first one here.';
-    const label=room.lockOwner?'Locked · '+subtitle:subtitle;
+    const label=partner&&!live?'Join voice when ready.':room.lockOwner?'Locked · '+subtitle:subtitle;
+    title.textContent=partner?'Huddle with '+partner.peerName:'Meeting room';
+    lock.hidden=Boolean(partner);
+    end.hidden=!partner||live;
     if(summary.textContent!==label) summary.textContent=label;
     voice.disabled=joining;
     voice.textContent=live?'Leave voice':joining?'Joining…':'Join voice';
@@ -243,6 +248,10 @@ export function setupMeeting(action, sound) {
     }
   });
 
+  end.addEventListener('click',async()=>{
+    try{await action('meeting-media',{mode:'end'});}
+    catch(failure){error.textContent=failure.message;}
+  });
   lock.addEventListener('click',async()=>{
     if(!self||changingLock) return;
     changingLock=true;
@@ -295,9 +304,10 @@ export function setupMeeting(action, sound) {
 
   return {
     placeCameras,
-    enter(playerId) {
-      if(playerId===self) return;
+    enter(playerId,nextPartner=null) {
+      if(playerId===self&&nextPartner?.peerId===partner?.peerId) return;
       self=playerId;
+      partner=nextPartner;
       error.textContent='';
       resetMedia();
     },

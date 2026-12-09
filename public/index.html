@@ -44,7 +44,7 @@
 
       <section id="meeting" class="meeting" aria-label="Meeting room controls" hidden>
         <div class="meeting-status">
-          <h2>Meeting room</h2>
+          <h2 id="meeting-title">Meeting room</h2>
           <p id="meeting-summary" role="status"></p>
         </div>
         <div class="meeting-actions">
@@ -52,9 +52,22 @@
           <button id="meeting-mute" type="button" hidden>Mute mic</button>
           <button id="meeting-camera" type="button" hidden>Turn camera on</button>
           <button id="meeting-lock" type="button">Lock room</button>
+          <button id="huddle-end" type="button" hidden>End huddle</button>
         </div>
         <p id="meeting-error" class="error" role="alert"></p>
       </section>
+
+      <section id="avatar-actions" class="avatar-actions" aria-label="Nearby teammate" hidden>
+        <strong id="avatar-action-name"></strong>
+        <button id="avatar-message" type="button">Message</button>
+        <button id="avatar-call" type="button">Invite to call</button>
+      </section>
+      <section id="huddle-invite" class="huddle-invite" aria-label="Nearby call invitation" hidden>
+        <p id="huddle-invite-name" role="status"></p>
+        <button id="huddle-accept" type="button" class="primary">Accept call</button>
+        <button id="huddle-decline" type="button">Decline</button>
+      </section>
+      <label class="energy" for="energy">Energy <progress id="energy" max="100" value="100"></progress><span id="energy-value">100%</span></label>
 
       <div class="touch" aria-label="Touch movement controls">
         <button type="button" data-key="w" aria-label="Move up">↑</button>
