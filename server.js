@@ -1,0 +1,204 @@
+import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { colors, move, nearbyPlayers, nearPlayer, nearSpot, presence, roomAt, spawn, speed } from './public/office.js';
+
+const files = {
+  '/': ['index.html','text/html'], '/style.css':['style.css','text/css'],
+  '/app.js':['app.js','text/javascript'], '/art.js':['art.js','text/javascript'],
+  '/office.js':['office.js','text/javascript'],
+};
+const clean = (value, limit) => typeof value==='string' ? value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,'').trim().slice(0,limit) : '';
+const writeEvent = (res,name,data) => res.write('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n');
+function json(res,status,value) {
+  res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});
+  res.end(JSON.stringify(value));
+}
+async function readBody(req) {
+  if (!req.headers['content-type']?.startsWith('application/json')) throw new Error('Expected JSON.');
+  const chunks=[];
+  let size=0;
+  for await (const chunk of req) {
+    size+=chunk.length;
+    if(size>8192) throw new Error('Payload too large.');
+    chunks.push(chunk);
+  }
+  const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if(!body||typeof body!=='object'||Array.isArray(body)) throw new Error('Expected an object.');
+  return body;
+}
+
+export function officeServer() {
+  const players=new Map(), boards=new Map();
+  const visible=()=>Array.from(players.values()).filter(session=>session.stream);
+  const snapshot=()=>visible().map(({player})=>player);
+  const entrancePositions=[0,-15,15,-28,28].map(offset=>({...spawn,x:spawn.x+offset}));
+  function entrancePosition(){
+    const occupied=Array.from(players.values(),({player})=>player).filter(p=>p.room==='entry');
+    return entrancePositions.find(position=>occupied.every(p=>Math.hypot(position.x-p.x,position.y-p.y)>=12))||spawn;
+  }
+  const publish=(name,data,filter=()=>true)=>{
+    for (const {stream,player} of visible()) if(filter(player)&&!stream.writableNeedDrain) writeEvent(stream,name,data);
+  };
+  const server=createServer(async (req,res)=>{
+    const url=new URL(req.url,'http://localhost');
+    const path=url.pathname;
+    if(req.method==='GET'&&Object.hasOwn(files,path)){
+      const [file,type]=files[path];
+      try{
+        const contents=await readFile(new URL('public/'+file,import.meta.url));
+        res.writeHead(200,{
+          'Content-Type':type+'; charset=utf-8','Cache-Control':'no-cache',
+          'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
+          'Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
+        });
+        res.end(contents);
+      }catch{json(res,404,{error:'File unavailable.'});}
+      return;
+    }
+    if(path==='/health'&&req.method==='GET') return json(res,200,{ok:true});
+    if(path==='/events'&&req.method==='GET'){
+      const session=players.get(url.searchParams.get('token'));
+      if(!session) return json(res,401,{error:'Join the office first.'});
+      session.stream?.end();
+      session.stream=res;
+      res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'});
+      writeEvent(res,'state',snapshot());
+      res.on('close',()=>{
+        if(session.stream!==res) return;
+        session.stream=null;
+        session.disconnected=Date.now();
+        session.dx=session.dy=0;
+        session.player.seat=null;
+      });
+      return;
+    }
+    if(req.method!=='POST'||!['/join','/action'].includes(path)) return json(res,404,{error:'Page unavailable.'});
+    try{
+      const data=await readBody(req);
+      if(path==='/join'){
+        const name=clean(data.name,18).replace(/\s+/g,' ');
+        if(!name) return json(res,400,{error:'Enter a display name.'});
+        if(players.size>=60) return json(res,503,{error:'The office is full.'});
+        const token=randomUUID();
+        const color=colors.includes(data.color)?data.color:colors[players.size%colors.length];
+        const player={id:randomUUID(),name,color,...entrancePosition(),room:'entry',dir:'down',moving:false,seat:null,status:'Available',effect:null};
+        players.set(token,{player,seq:-1,dx:0,dy:0,lastInput:0,lastAction:0,disconnected:Date.now(),stream:null});
+        return json(res,200,{token,player});
+      }
+      const session=players.get(data.token);
+      if(!session?.stream) return json(res,401,{error:'Reconnect to the office.'});
+      const {player}=session;
+      if(data.type==='leave'){
+        players.delete(data.token);
+        session.stream.end();
+        return json(res,200,{ok:true});
+      }
+      if(data.type==='move'){
+        if(![-1,0,1].includes(data.dx)||![-1,0,1].includes(data.dy)||!Number.isSafeInteger(data.seq)){
+          return json(res,400,{error:'Invalid movement.'});
+        }
+        if(Number.isSafeInteger(data.seq)&&data.seq>session.seq){
+          session.seq=data.seq;
+          session.dx=[-1,0,1].includes(data.dx)?data.dx:0;
+          session.dy=[-1,0,1].includes(data.dy)?data.dy:0;
+          session.lastInput=Date.now();
+        }
+        return json(res,200,{ok:true});
+      }
+      const now=Date.now();
+      if(now-session.lastAction<250) return json(res,429,{error:'Try again in a moment.'});
+      session.lastAction=now;
+      const all=snapshot();
+      if(data.type==='chat'){
+        const message=clean(data.text,240);
+        if(!message) return json(res,400,{error:'Enter a message.'});
+        const scope=data.scope??'nearby';
+        if(!['nearby','direct','room','office'].includes(scope)) return json(res,400,{error:'Invalid chat audience.'});
+        const room=scope==='office'?'office':player.room;
+        const nearby=scope==='nearby'||scope==='direct'?nearbyPlayers(player,all):[];
+        const target=scope==='direct'?nearby.find(p=>p.id===data.target):null;
+        if(scope==='direct'&&!target) return json(res,409,{error:'Walk closer to that teammate to send a direct message.'});
+        if(scope==='nearby'&&!nearby.length) return json(res,409,{error:'Walk closer to a teammate to send a nearby message.'});
+        publish('chat',{
+          id:randomUUID(),sender:player.id,name:player.name,color:player.color,text:message,scope,room,at:now,
+          ...(target&&{recipient:target.id,recipientName:target.name}),
+        },p=>{
+          if(scope==='office'||p.id===player.id) return true;
+          if(scope==='room') return p.room===room;
+          if(scope==='direct') return p.id===target.id;
+          return nearby.some(other=>other.id===p.id);
+        });
+        player.effect={text:'…',until:now+2000};
+      }else if(data.type==='wave'){
+        const target=nearPlayer(player,all);
+        if(!target) return json(res,409,{error:'Walk closer to a teammate to wave.'});
+        player.effect={text:'👋',until:now+2800};
+        publish('notice',{text:player.name+' waved to '+target.name},p=>p.id===target.id||p.id===player.id);
+      }else if(data.type==='status'&&Object.hasOwn(presence,data.status)){
+        player.status=data.status;
+      }else if(data.type==='interact'){
+        if(player.seat){player.seat=null;return json(res,200,{ok:true});}
+        const spot=nearSpot(player,all);
+        if(!spot) return json(res,409,{error:'Move closer to an available spot.'});
+        if(spot.kind==='seat'){
+          player.x=spot.x;player.y=spot.y;player.seat=spot.id;player.moving=false;
+          player.room=roomAt(spot.x,spot.y);
+        }else if(spot.kind==='coffee'){
+          player.effect={text:'☕',until:now+3800};
+          return json(res,200,{notice:'Coffee ready'});
+        }else{
+          return json(res,200,{board:spot.id,text:boards.get(spot.id)||''});
+        }
+      }else if(data.type==='board'){
+        const spot=nearSpot(player,all);
+        if(spot?.kind!=='board'||spot.id!==data.board) return json(res,409,{error:'Stand by the whiteboard to edit it.'});
+        const value=clean(data.text,600);
+        if((boards.get(spot.id)||'')!==data.previous) return json(res,409,{error:'The board changed. Reopen it to see the latest notes.'});
+        boards.set(spot.id,value);
+        publish('board',{board:spot.id,text:value},p=>p.room===player.room);
+      }else{
+        return json(res,400,{error:'Unknown action.'});
+      }
+      return json(res,200,{ok:true});
+    }catch{ if(!res.headersSent) json(res,400,{error:'Invalid request.'}); }
+  });
+  let ticks=0;
+  const timer=setInterval(()=>{
+    const now=Date.now();
+    for(const [token,session] of players){
+      if(!session.stream){
+        if(now-session.disconnected>45_000) players.delete(token);
+        continue;
+      }
+      const {player}=session;
+      if(player.effect?.until<now) player.effect=null;
+      const dx=now-session.lastInput<=900?session.dx:0;
+      const dy=now-session.lastInput<=900?session.dy:0;
+      player.moving=false;
+      if(dx||dy){
+        player.seat=null;
+        const scale=speed/30/Math.hypot(dx,dy);
+        const next=move(player,dx*scale,dy*scale);
+        player.moving=player.x!==next.x||player.y!==next.y;
+        player.x=next.x;player.y=next.y;
+        player.dir=dx?(dx<0?'left':'right'):(dy<0?'up':'down');
+        player.room=roomAt(player.x,player.y);
+      }
+    }
+    if(++ticks%2===0) publish('state',snapshot());
+  }, 1000/30);
+  timer.unref();
+  server.on('close',()=>clearInterval(timer));
+  return server;
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+  const port=Number(process.env.PORT||3000);
+  const server=officeServer();
+  server.on('error',error=>{
+    console.error('Could not start Mentrex Workspace on port '+port+' ('+error.code+').');
+    process.exitCode=1;
+  });
+  server.listen(port,process.env.HOST||'0.0.0.0',()=>console.log('Mentrex Workspace running at http://localhost:'+port));
+}

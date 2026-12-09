@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
+import { setTimeout as sleep } from 'node:timers/promises';
+import test from 'node:test';
+import { doors, furniture, roomAt, rooms, spawn, speed, spots, walkable } from './public/office.js';
+import { officeServer } from './server.js';
+
+test('all rooms and interactions are reachable using the drawn doors', () => {
+  const desk=furniture.find(item=>item.type==='desk');
+  assert.equal(walkable(desk.x+desk.w/2,desk.y+desk.h/2),false);
+  assert.equal(walkable(294,220),false);
+  assert.ok(doors.every(([x,y,w,h])=>walkable(x+w/2,y+h/2)));
+  const queue=[[spawn.x,spawn.y]], seen=new Set([queue[0].join(',')]);
+  const transitions=new Set();
+  for(const [x,y] of queue){
+    for(const [dx,dy] of [[2,0],[-2,0],[0,2],[0,-2]]){
+      const a=x+dx,b=y+dy,key=[a,b].join(',');
+      if(!walkable(a,b))continue;
+      const before=roomAt(x,y),after=roomAt(a,b);
+      if(before!==after)transitions.add([before,after].sort().join('/'));
+      if(!seen.has(key)){seen.add(key);queue.push([a,b]);}
+    }
+  }
+  for(const room of rooms){
+    assert.ok(queue.some(([x,y])=>roomAt(x,y)===room.id),room.name);
+  }
+  for(const spot of spots){
+    assert.ok(queue.some(([x,y])=>Math.hypot(x-spot.x,y-spot.y)<22),spot.id);
+  }
+  assert.deepEqual([...transitions].sort(),[
+    'entry/hangout','hall/hangout','hall/kitchen','hall/one','hall/two','hangout/meeting','kitchen/toilet',
+  ]);
+});
+class Response extends EventEmitter {
+  headersSent=false;
+  chunks=[];
+  writeHead(code,headers){this.statusCode=code;this.headers=headers;this.headersSent=true;}
+  write(data){this.chunks.push(data);return true;}
+  end(data){if(data)this.write(data);this.emit('finish');}
+  events(event){
+    return this.chunks.map(String).filter(chunk=>chunk.startsWith('event: '+event+'\n'))
+      .map(chunk=>JSON.parse(chunk.split('\n')[1].slice(6)));
+  }
+}
+function request(server, method, url, body){
+  const req=Readable.from(body?[Buffer.from(JSON.stringify(body))]:[]);
+  Object.assign(req,{method,url,headers:body?{'content-type':'application/json'}:{}});
+  const res=new Response();
+  server.emit('request',req,res);
+  return res;
+}
+async function send(server,url,body,expected=200){
+  const res=request(server,'POST',url,body);
+  await new Promise(resolve=>res.once('finish',resolve));
+  assert.equal(res.statusCode,expected);
+  return JSON.parse(res.chunks.join(''));
+}
+async function eventually(predicate,description){
+  const end=Date.now()+1600;
+  do {
+    const result=predicate();
+    if(result)return result;
+    await sleep(25);
+  }while(Date.now()<end);
+  assert.fail(description);
+}
+test('two sessions see presence, movement, nearby waves, and the correct chat audience',async t=>{
+  const server=officeServer();
+  t.after(()=>server.emit('close'));
+  const alice=await send(server,'/join',{name:'Alice'});
+  const bob=await send(server,'/join',{name:'Bob'});
+  const streamA=request(server,'GET','/events?token='+alice.token);
+  const streamB=request(server,'GET','/events?token='+bob.token);
+  t.after(()=>{streamA.emit('close');streamB.emit('close');});
+  assert.equal(streamA.headers['Content-Type'],'text/event-stream');
+  const findAlice=()=>streamB.events('state').at(-1)?.find(p=>p.name==='Alice');
+  assert.equal(streamB.events('state')[0].length,2);
+  assert.notEqual(alice.player.x,bob.player.x);
+  await send(server,'/action',{token:alice.token,type:'wave'});
+  assert.equal(streamB.events('notice')[0].text,'Alice waved to Bob');
+  await send(server,'/action',{token:bob.token,type:'chat',scope:'room',text:'Hi from the entrance'});
+  assert.equal(streamA.events('chat')[0].room,'entry');
+
+  await send(server,'/action',{token:alice.token,type:'move',seq:0,dx:0,dy:55},400);
+  await send(server,'/action',{token:alice.token,type:'move',seq:1,dx:0,dy:-1});
+  await eventually(()=>findAlice()?.room==='hangout','Alice reaches the hangout');
+  await send(server,'/action',{token:alice.token,type:'move',seq:2,dx:0,dy:0});
+  await send(server,'/action',{token:alice.token,type:'move',seq:1,dx:0,dy:1});
+  await sleep(280);
+  assert.equal(findAlice().room,'hangout');
+  assert.equal(findAlice().moving,false);
+
+  await send(server,'/action',{token:alice.token,type:'chat',scope:'room',text:'Private to this room'});
+  assert.equal(streamB.events('chat').length,1);
+  await sleep(275);
+  await send(server,'/action',{token:alice.token,type:'chat',scope:'office',text:'Hello office'});
+  assert.equal(streamB.events('chat').at(-1).text,'Hello office');
+  streamA.emit('close');
+  await eventually(()=>streamB.events('state').at(-1)?.length===1,'Disconnected avatar disappears');
+  const restored=request(server,'GET','/events?token='+alice.token);
+  t.after(()=>restored.emit('close'));
+  const restoredAlice=restored.events('state')[0].find(p=>p.id===alice.player.id);
+  assert.equal(restoredAlice.room,'hangout');
+  assert.equal(restored.events('state')[0].length,2);
+});
+
+test('nearby chat scopes delivery to distance within a shared room',async t=>{
+  t.mock.timers.enable({apis:['Date','setInterval'],now:1000});
+  const server=officeServer();
+  t.after(()=>server.emit('close'));
+  const alice=await send(server,'/join',{name:'Alice'});
+  const bob=await send(server,'/join',{name:'Bob'});
+  const streamA=request(server,'GET','/events?token='+alice.token);
+  const streamB=request(server,'GET','/events?token='+bob.token);
+  const act=(session,data,expected)=>send(server,'/action',{token:session.token,...data},expected);
+  await act(alice,{type:'chat',scope:'nearby',text:'Nearby greeting'});
+  assert.equal(streamB.events('chat').at(-1).text,'Nearby greeting');
+  for(const session of [alice,bob]){
+    await act(session,{type:'move',seq:1,dx:0,dy:-1});
+  }
+  t.mock.timers.tick(400);
+  await act(alice,{type:'move',seq:2,dx:0,dy:0});
+  await act(bob,{type:'move',seq:2,dx:1,dy:0});
+  t.mock.timers.tick(600);
+  await act(bob,{type:'move',seq:3,dx:0,dy:0});
+  assert.ok(streamA.events('state').at(-1).every(p=>p.room==='hangout'));
+  await act(alice,{type:'chat',scope:'nearby',text:'Out of range'},409);
+  assert.equal(streamB.events('chat').length,1);
+  assert.equal(streamA.events('chat').length,1);
+  await act(bob,{type:'chat',scope:'room',text:'Same room'});
+  assert.equal(streamA.events('chat').at(-1).text,'Same room');
+  await act(bob,{type:'leave'});
+  t.mock.timers.tick(100);
+  assert.equal(streamA.events('state').at(-1).length,1);
+});
+
+test('direct chat goes to the selected player and expires with proximity',async t=>{
+  t.mock.timers.enable({apis:['Date','setInterval'],now:1000});
+  const server=officeServer();
+  t.after(()=>server.emit('close'));
+  const clients=[];
+  for(const name of ['Alice','Bob','Cara']){
+    const session=await send(server,'/join',{name});
+    clients.push({...session,stream:request(server,'GET','/events?token='+session.token)});
+  }
+  const [alice,bob,cara]=clients;
+  const act=(session,data,expected)=>send(server,'/action',{token:session.token,...data},expected);
+  const direct={type:'chat',scope:'direct',target:bob.player.id,text:'Just for Bob'};
+  await act(alice,direct);
+  for(const client of [alice,bob]){
+    const [message]=client.stream.events('chat');
+    assert.equal(message.text,'Just for Bob');
+    assert.equal(message.sender,alice.player.id);
+    assert.equal(message.recipient,bob.player.id);
+  }
+  assert.equal(cara.stream.events('chat').length,0);
+  await act(bob,{type:'move',seq:1,dx:0,dy:-1});
+  t.mock.timers.tick(500);
+  await act(alice,direct,409);
+  assert.equal(bob.stream.events('chat').length,1);
+  await act(cara,{type:'status',status:'Do Not Disturb'});
+  t.mock.timers.tick(100);
+  const avatar=alice.stream.events('state').at(-1).find(p=>p.id===cara.player.id);
+  assert.equal(avatar.status,'Do Not Disturb');
+});
+
+test('meeting notes are shared and concurrent edits cannot overwrite newer notes',async t=>{
+  t.mock.timers.enable({apis:['Date','setInterval'],now:1000});
+  const server=officeServer();
+  t.after(()=>server.emit('close'));
+  const sessions=[];
+  for(const name of ['Alex','Sam']){
+    const {token,player}=await send(server,'/join',{name});
+    const stream=request(server,'GET','/events?token='+token);
+    sessions.push({token,player,stream,seq:0});
+  }
+  async function step(session,dx,dy,ticks){
+    await send(server,'/action',{token:session.token,type:'move',seq:++session.seq,dx,dy});
+    t.mock.timers.tick(1000/30*ticks+1);
+  }
+  for(const session of sessions){
+    await step(session,0,-1,10);
+    const ticksToBoard=Math.round((359-session.player.x)/(speed/30));
+    const firstLeg=Math.floor(ticksToBoard/2);
+    await step(session,1,0,firstLeg);
+    await step(session,1,0,ticksToBoard-firstLeg);
+    await step(session,0,0,2);
+    assert.equal(session.stream.events('state').at(-1).find(p=>p.id===session.player.id).room,'meeting');
+  }
+  const [a,b]=sessions;
+  const open=async session=>send(server,'/action',{token:session.token,type:'interact'});
+  assert.equal((await open(a)).board,'meeting-board');
+  assert.equal((await open(b)).text,'');
+  t.mock.timers.tick(275);
+  await send(server,'/action',{token:a.token,type:'board',board:'meeting-board',text:'Review the demo',previous:''});
+  assert.equal(b.stream.events('board').at(-1).text,'Review the demo');
+  await send(server,'/action',{token:b.token,type:'board',board:'meeting-board',text:'Old draft',previous:''},409);
+  t.mock.timers.tick(275);
+  assert.equal((await open(b)).text,'Review the demo');
+});
