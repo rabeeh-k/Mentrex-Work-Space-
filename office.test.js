@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 import { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
-import { doors, furniture, roomAt, rooms, spawn, speed, spots, walkable } from './public/office.js';
+import { doors, facingVector, furniture, roomAt, rooms, spawn, speed, spots, walkable } from './public/office.js';
 import { officeServer } from './server.js';
 
 test('all rooms and interactions are reachable using the drawn doors', () => {
@@ -275,12 +277,30 @@ test('nearby huddles require acceptance and route signals only to the accepted t
   assert.equal(guest.stream.events('near-call').at(-1).peerId,caller.player.id);
   assert.equal(bystander.stream.events('near-call').length,0);
   const {callId}=await act(guest,{type:'meeting-media',mode:'join'});
-  await act(caller,{type:'meeting-media',mode:'join'});
+  const {callId:callerCall}=await act(caller,{type:'meeting-media',mode:'join'});
   const offer={type:'offer',sdp:'v=0\r\n'};
   await act(caller,{type:'meeting-signal',target:guest.player.id,targetCall:callId,signal:offer});
   assert.equal(guest.stream.events('meeting-signal').at(-1).sender,caller.player.id);
   assert.equal(bystander.stream.events('meeting-signal').length,0);
+
+  await act(caller,{type:'meeting-signal',target:guest.player.id,targetCall:callId,signal:{type:'relay'}});
+  assert.equal(guest.stream.events('meeting-signal').at(-1).signal.type,'relay');
+  const body=Buffer.alloc(3200).toString('base64');
+  const frame={
+    type:'meeting-relay',kind:'audio',body,callId:callerCall,
+    targets:[{id:guest.player.id,callId},{id:bystander.player.id,callId}],
+  };
+  await act(caller,frame);
+  assert.deepEqual(guest.stream.events('meeting-relay').at(-1),{
+    sender:caller.player.id,senderCall:callerCall,targetCall:callId,kind:'audio',body,
+  });
+  assert.deepEqual(bystander.stream.events('meeting-relay'),[]);
+  await act(caller,{...frame,kind:'video',body:'/9j/AAAA'},400);
+  await act(caller,{type:'meeting-media',mode:'camera',enabled:true,callId:callerCall});
+  await act(caller,{...frame,kind:'video',body:'/9j/AAAA'});
+  assert.equal(guest.stream.events('meeting-relay').at(-1).kind,'video');
   await act(caller,{type:'meeting-media',mode:'leave'});
+  await act(caller,frame,403);
   assert.equal(guest.stream.events('near-call').at(-1),null);
   await act(guest,{type:'meeting-media',mode:'join'},403);
 });
@@ -312,8 +332,11 @@ test('laptop work drains energy, coffee restores it, and bathroom occupancy bloc
   await walk(worker,'y',210);
   await act(worker,{type:'interact'});
   t.mock.timers.tick(38_000);
-  assert.equal(current(worker).working,true);
-  assert.ok(current(worker).energy<=28);
+  const seated=current(worker);
+  const chair=spots.find(spot=>spot.id===seated.seat);
+  assert.equal(seated.working,true);
+  assert.deepEqual([seated.x,seated.y,seated.dir],[chair.x,chair.y,chair.facing]);
+  assert.ok(seated.energy<=28);
 
   await walk(worker,'x',238);
   assert.equal(current(worker).working,false);
@@ -340,4 +363,60 @@ test('laptop work drains energy, coffee restores it, and bathroom occupancy bloc
   assert.equal(guest.stream.events('office-sound').at(-1).kind,'flush');
   await walk(guest,'y',590);
   assert.equal(current(guest).room,'toilet');
+});
+
+test('entrance opens for a crossing, stays open in the doorway, and closes once clear',async t=>{
+  t.mock.timers.enable({apis:['Date','setInterval'],now:1000});
+  const server=officeServer();
+  t.after(()=>server.emit('close'));
+  const visitor=await send(server,'/join',{name:'Visitor'});
+  const observer=await send(server,'/join',{name:'Observer'});
+  const stream=request(server,'GET','/events?token='+visitor.token);
+  const observerStream=request(server,'GET','/events?token='+observer.token);
+  const act=(dy,seq)=>send(server,'/action',{token:visitor.token,type:'move',dx:0,dy,seq});
+  const changes=()=>stream.events('doors').filter(event=>event.index===0).map(event=>event.open);
+  assert.deepEqual(stream.events('doors')[0].initial,doors.map(()=>false));
+  await act(-1,1);
+  t.mock.timers.tick(35);
+  assert.deepEqual(changes(),[true]);
+  await act(0,2);
+  t.mock.timers.tick(1250);
+  assert.deepEqual(changes(),[true]);
+  await act(-1,3);
+  t.mock.timers.tick(500);
+  await act(0,4);
+  t.mock.timers.tick(750);
+  assert.deepEqual(changes(),[true,false]);
+  assert.deepEqual(observerStream.events('doors').filter(event=>event.index===0).map(event=>event.open),[true,false]);
+});
+
+test('every work chair faces its laptop and both workspace tables have seats at each end',()=>{
+  const tables=furniture.filter(item=>item.type==='desk'||item.type==='meeting');
+  for(const id of ['one','two']){
+    assert.equal(spots.find(spot=>spot.id===id+'-north').facing,'down');
+    assert.equal(spots.find(spot=>spot.id===id+'-south').facing,'up');
+  }
+  for(const {x,y,facing,laptop} of spots.filter(spot=>spot.work)){
+    const [dx,dy]=facingVector[facing];
+    assert.ok((laptop.x-x)*dx+(laptop.y-y)*dy>0);
+    assert.equal((laptop.x-x)*dy-(laptop.y-y)*dx,0);
+    assert.ok(tables.some(table=>laptop.x>table.x&&laptop.x<table.x+table.w&&laptop.y>table.y&&laptop.y<table.y+table.h));
+  }
+});
+
+test('relay audio worklet packages 100 ms of 48 kHz input as 16 kHz mono PCM',async()=>{
+  let Worklet;
+  const packets=[];
+  const globals={
+    sampleRate:48_000,
+    AudioWorkletProcessor:class {port={postMessage:packet=>packets.push(new Int16Array(packet))};},
+    registerProcessor(name,processor){Worklet=processor;},
+  };
+  const source=await readFile(new URL('./public/meeting-audio-worklet.js',import.meta.url),'utf8');
+  runInNewContext(source,globals);
+  const worklet=new Worklet();
+  for(let i=0;i<10;i++) worklet.process([[new Float32Array(480).fill(.5)]]);
+  assert.equal(packets.length,1);
+  assert.equal(packets[0].length,1600);
+  assert.ok(packets[0].every(sample=>sample===16384));
 });

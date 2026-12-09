@@ -2,13 +2,15 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { colors, move, nearbyPlayers, nearPlayer, nearSpot, presence, roomAt, spawn, speed } from './public/office.js';
+import { approachesDoor, colors, doors, inDoorway, move, nearbyPlayers, nearPlayer, nearSpot, presence, roomAt, spawn, speed } from './public/office.js';
 
 const files = {
   '/': ['index.html','text/html'], '/style.css':['style.css','text/css'],
   '/app.js':['app.js','text/javascript'], '/art.js':['art.js','text/javascript'],
   '/office.js':['office.js','text/javascript'],
   '/meeting.js':['meeting.js','text/javascript'],
+  '/meeting-relay.js':['meeting-relay.js','text/javascript'],
+  '/meeting-audio-worklet.js':['meeting-audio-worklet.js','text/javascript'],
 };
 const clean = (value, limit) => typeof value==='string' ? value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,'').trim().slice(0,limit) : '';
 const writeEvent = (res,name,data) => res.write('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n');
@@ -39,6 +41,7 @@ function iceServers() {
 }
 function validSignal(signal) {
   if(!signal||typeof signal!=='object') return false;
+  if(signal.type==='relay') return true;
   if(signal.type==='offer'||signal.type==='answer'){
     return typeof signal.sdp==='string'&&signal.sdp.length<=24_000;
   }
@@ -50,6 +53,22 @@ export function officeServer() {
   const players=new Map(), boards=new Map(), invites=new Map();
   const meetingIce=iceServers();
   let lockOwner=null;
+  const doorTimers=doors.map(()=>0);
+  const openDoors=doors.map(()=>false);
+  function updateDoors(now,connected,movements,bathroomOwner) {
+    for(const [index,door] of doors.entries()){
+      const lockRoom=index===3&&lockOwner?'meeting':index===4&&bathroomOwner?'toilet':null;
+      const eligible=player=>!lockRoom||player.room===lockRoom;
+      if(movements.some(({before,player})=>(eligible(before)||eligible(player))&&approachesDoor(door,before,player))
+        ||openDoors[index]&&connected.some(({player})=>eligible(player)&&inDoorway(door,player))){
+        doorTimers[index]=now+620;
+      }
+      const open=doorTimers[index]>now;
+      if(open===openDoors[index]) continue;
+      openDoors[index]=open;
+      publish('doors',{index,open});
+    }
+  }
   const visible=()=>Array.from(players.values()).filter(session=>session.stream);
   const snapshot=()=>visible().map(({player})=>player);
   const entrancePositions=[0,-15,15,-28,28].map(offset=>({...spawn,x:spawn.x+offset}));
@@ -65,6 +84,13 @@ export function officeServer() {
   const nearby=(a,b)=>Boolean(b)&&a.player.room!=='toilet'&&nearbyPlayers(a.player,[b.player]).length>0;
   function sendTo(session,event,data) {
     if(session.stream&&!session.stream.writableNeedDrain) writeEvent(session.stream,event,data);
+  }
+  function callTarget(session,targetId,targetCall) {
+    const target=findPlayer(targetId);
+    if(!target?.call||target===session||target.call.callId!==targetCall) return null;
+    const sameCall=session.pair?target===session.pair:
+      session.player.room==='meeting'&&target.player.room==='meeting'&&!target.pair;
+    return sameCall?target:null;
   }
   function publishHuddle(a) {
     const b=a.pair;
@@ -152,6 +178,7 @@ export function officeServer() {
       session.stream=res;
       res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'});
       writeEvent(res,'state',snapshot());
+      writeEvent(res,'doors',{initial:openDoors});
       const meeting=meetingState();
       writeEvent(res,'meeting',session.player.room==='meeting'?meeting:{...meeting,members:[]});
       res.on('close',()=>{
@@ -174,7 +201,7 @@ export function officeServer() {
         const token=randomUUID();
         const color=colors.includes(data.color)?data.color:colors[players.size%colors.length];
         const player={id:randomUUID(),name,color,...entrancePosition(),room:'entry',dir:'down',moving:false,seat:null,status:'Available',effect:null,energy:100,working:false};
-        players.set(token,{player,seq:-1,dx:0,dy:0,lastInput:0,lastAction:0,disconnected:Date.now(),stream:null,call:null,pair:null,coffeeAt:0,signalWindow:0,signalCount:0});
+        players.set(token,{player,seq:-1,dx:0,dy:0,lastInput:0,lastAction:0,disconnected:Date.now(),stream:null,call:null,pair:null,coffeeAt:0,signalWindow:0,signalCount:0,relayWindow:0,relayCount:0});
         return json(res,200,{token,player});
       }
       const session=players.get(data.token);
@@ -201,12 +228,8 @@ export function officeServer() {
       }
       if(data.type==='meeting-signal'){
         if(!session.call) return json(res,403,{error:'Join the call first.'});
-        const target=findPlayer(data.target);
-        const sameCall=session.pair?target===session.pair:
-          player.room==='meeting'&&target?.player.room==='meeting'&&!target.pair;
-        if(!sameCall||!target?.call||target===session||target.call.callId!==data.targetCall){
-          return json(res,409,{error:'That participant left the call.'});
-        }
+        const target=callTarget(session,data.target,data.targetCall);
+        if(!target) return json(res,409,{error:'That participant left the call.'});
         if(!validSignal(data.signal)) return json(res,400,{error:'Invalid call signal.'});
         const now=Date.now();
         if(now-session.signalWindow>10_000){session.signalWindow=now;session.signalCount=0;}
@@ -214,6 +237,27 @@ export function officeServer() {
         writeEvent(target.stream,'meeting-signal',{
           sender:player.id,senderCall:session.call.callId,targetCall:target.call.callId,signal:data.signal,
         });
+        return json(res,200,{ok:true});
+      }
+      if(data.type==='meeting-relay'){
+        if(!session.call||data.callId!==session.call.callId) return json(res,403,{error:'Join the call first.'});
+        const {kind,body,targets}=data;
+        const audio=kind==='audio';
+        if((!audio&&kind!=='video')||!Array.isArray(targets)||targets.length<1||targets.length>5
+          ||typeof body!=='string'||(audio?body.length!==4268:!session.call.video||body.length>18_000||!body.startsWith('/9j/'))
+          ||!/^[A-Za-z0-9+/]+={0,2}$/.test(body)){
+          return json(res,400,{error:'Invalid call media.'});
+        }
+        const now=Date.now();
+        if(now-session.relayWindow>=1000){session.relayWindow=now;session.relayCount=0;}
+        if(++session.relayCount>22) return json(res,429,{error:'Too many call packets.'});
+        const seen=new Set();
+        for(const destination of targets){
+          const target=callTarget(session,destination?.id,destination?.callId);
+          if(!target||seen.has(target)) continue;
+          seen.add(target);
+          sendTo(target,'meeting-relay',{sender:player.id,senderCall:session.call.callId,targetCall:target.call.callId,kind,body});
+        }
         return json(res,200,{ok:true});
       }
       if(data.type==='meeting-media'){
@@ -311,7 +355,7 @@ export function officeServer() {
         if(spot.kind==='seat'){
           player.x=spot.x;player.y=spot.y;player.seat=spot.id;player.moving=false;
           player.working=spot.work;
-          if(spot.work) player.dir=spot.facing;
+          player.dir=spot.facing;
           updateRoom(session);
         }else if(spot.kind==='coffee'){
           if(session.coffeeAt&&now-session.coffeeAt<12_000) return json(res,409,{error:'Finish your coffee first.'});
@@ -342,7 +386,9 @@ export function officeServer() {
     if(ticks%30===0){
       for(const [id,invite] of invites) if(invite.until<=now) invites.delete(id);
     }
-    let bathroomOwner=visible().find(({player})=>player.room==='toilet')?.player.id;
+    const connected=visible();
+    const movements=[];
+    let bathroomOwner=connected.find(({player})=>player.room==='toilet')?.player.id;
     for(const [token,session] of players){
       if(!session.stream){
         if(now-session.disconnected>45_000) players.delete(token);
@@ -361,15 +407,18 @@ export function officeServer() {
         player.seat=null;
         player.working=false;
         const scale=speed/30/Math.hypot(dx,dy);
+        const before={x:player.x,y:player.y,room:player.room};
         const next=move(player,dx*scale,dy*scale,Boolean(lockOwner),Boolean(bathroomOwner));
         player.moving=player.x!==next.x||player.y!==next.y;
         player.x=next.x;player.y=next.y;
         player.dir=dx?(dx<0?'left':'right'):(dy<0?'up':'down');
         updateRoom(session);
+        if(player.moving) movements.push({before,player});
         if(player.room==='toilet') bathroomOwner=player.id;
         else if(bathroomOwner===player.id) bathroomOwner=null;
       }
     }
+    updateDoors(now,connected,movements,bathroomOwner);
     if(ticks%2===0) publish('state',snapshot());
   }, 1000/30);
   timer.unref();

@@ -48,13 +48,13 @@ Walk in and select **Join voice**. Each player grants microphone permission for 
 
 Any occupant can lock an open room. The player who locked it can unlock it, and leaving or disconnecting releases the lock automatically. Existing occupants can still walk out. Sound effects can be muted from the office menu.
 
-Voice and video use WebRTC in an HTTPS browser (localhost also works). The default STUN configuration supports direct connections. Networks that block direct connections may require a TURN relay. Set `MEETING_ICE_SERVERS` on the server to a JSON array of WebRTC ICE server objects to supply your relay. That configuration is returned to participants' browsers, so use browser-scoped relay credentials.
+Voice and video use WebRTC in an HTTPS browser (localhost also works). If a direct connection fails, the office server relays audio and sends lower-rate camera frames. A TURN relay can preserve full WebRTC video on restrictive networks. Set `MEETING_ICE_SERVERS` on the server to a JSON array of WebRTC ICE server objects to supply your relay. That configuration is returned to participants' browsers, so use browser-scoped relay credentials.
 
 ## Nearby calls and workstations
 
 Click a nearby avatar to message them or invite them to a private huddle. Once they accept, both players can join voice or enable their cameras in place. The huddle ends if someone leaves the call or disconnects.
 
-Press **E** near a laptop chair to start working. Working uses energy and triggers a typing indicator. At low energy, the avatar looks sleepy. Coffee from the kitchen restores up to 35 energy, and sitting in the hangout slowly restores energy. The bathroom locks while occupied and plays a flush as its occupant walks out. Sound effects can be turned off in the office menu.
+Press **E** near a laptop chair to start working. Working uses energy and triggers a typing indicator. At low energy, the avatar looks sleepy. Coffee from the kitchen restores up to 35 energy, and sitting in the hangout slowly restores energy. The bathroom locks while occupied and plays a flush as its occupant walks out. Doors swing open on approach and close after the doorway clears. Sound effects can be turned off in the office menu.
 
 ## Layout and implementation
 
