@@ -254,3 +254,90 @@ test('meeting lock blocks entry and call signals stay between current participan
   assert.deepEqual(state(guest).members.map(member=>member.id),[guest.player.id]);
   await act(guest,{type:'meeting-signal',target:host.player.id,targetCall:hostCall,signal:offer},409);
 });
+
+test('nearby huddles require acceptance and route signals only to the accepted teammate',async t=>{
+  t.mock.timers.enable({apis:['Date','setInterval'],now:1000});
+  const server=officeServer();
+  t.after(()=>server.emit('close'));
+  const clients=[];
+  for(const name of ['Caller','Guest','Bystander']){
+    const session=await send(server,'/join',{name});
+    clients.push({...session,stream:request(server,'GET','/events?token='+session.token)});
+  }
+  const [caller,guest,bystander]=clients;
+  const act=(client,body,status)=>send(server,'/action',{token:client.token,...body},status);
+  await act(caller,{type:'near-call-invite',target:guest.player.id});
+  assert.equal(guest.stream.events('near-call-invite').at(-1).from,caller.player.id);
+  assert.equal(bystander.stream.events('near-call-invite').length,0);
+  await act(caller,{type:'meeting-media',mode:'join'},403);
+  await act(guest,{type:'near-call-reply',from:caller.player.id,accept:true});
+  assert.equal(caller.stream.events('near-call').at(-1).peerId,guest.player.id);
+  assert.equal(guest.stream.events('near-call').at(-1).peerId,caller.player.id);
+  assert.equal(bystander.stream.events('near-call').length,0);
+  const {callId}=await act(guest,{type:'meeting-media',mode:'join'});
+  await act(caller,{type:'meeting-media',mode:'join'});
+  const offer={type:'offer',sdp:'v=0\r\n'};
+  await act(caller,{type:'meeting-signal',target:guest.player.id,targetCall:callId,signal:offer});
+  assert.equal(guest.stream.events('meeting-signal').at(-1).sender,caller.player.id);
+  assert.equal(bystander.stream.events('meeting-signal').length,0);
+  await act(caller,{type:'meeting-media',mode:'leave'});
+  assert.equal(guest.stream.events('near-call').at(-1),null);
+  await act(guest,{type:'meeting-media',mode:'join'},403);
+});
+
+test('laptop work drains energy, coffee restores it, and bathroom occupancy blocks entry',async t=>{
+  t.mock.timers.enable({apis:['Date','setInterval'],now:1000});
+  const server=officeServer();
+  t.after(()=>server.emit('close'));
+  const users=[];
+  for(const name of ['Worker','Guest']){
+    const session=await send(server,'/join',{name});
+    users.push({...session,seq:0,stream:request(server,'GET','/events?token='+session.token)});
+  }
+  const [worker,guest]=users;
+  const act=(client,body,status)=>send(server,'/action',{token:client.token,...body},status);
+  const current=client=>client.stream.events('state').at(-1).find(p=>p.id===client.player.id);
+  async function walk(client,axis,goal){
+    const count=Math.round(Math.abs(goal-current(client)[axis])/(speed/30));
+    const direction=Math.sign(goal-current(client)[axis]);
+    for(let left=count;left>0;left-=20){
+      await act(client,{type:'move',dx:axis==='x'?direction:0,dy:axis==='y'?direction:0,seq:++client.seq});
+      t.mock.timers.tick(Math.min(left,20)*1000/30);
+    }
+    await act(client,{type:'move',dx:0,dy:0,seq:++client.seq});
+    t.mock.timers.tick(70);
+  }
+  await walk(worker,'y',602);
+  await walk(worker,'x',238);
+  await walk(worker,'y',210);
+  await act(worker,{type:'interact'});
+  t.mock.timers.tick(38_000);
+  assert.equal(current(worker).working,true);
+  assert.ok(current(worker).energy<=28);
+
+  await walk(worker,'x',238);
+  assert.equal(current(worker).working,false);
+  await walk(worker,'y',446);
+  await walk(worker,'x',469);
+  await walk(worker,'y',537);
+  assert.equal(current(worker).room,'kitchen');
+  const energy=current(worker).energy;
+  await act(worker,{type:'interact'});
+  t.mock.timers.tick(80);
+  assert.equal(current(worker).energy,energy+35);
+  assert.equal(current(worker).effect.text,'☕');
+
+  await walk(worker,'y',590);
+  assert.equal(current(worker).room,'toilet');
+  await walk(guest,'y',603);
+  await walk(guest,'x',238);
+  await walk(guest,'y',446);
+  await walk(guest,'x',469);
+  await walk(guest,'y',590);
+  assert.equal(current(guest).room,'kitchen');
+  await walk(worker,'y',536);
+  assert.equal(current(worker).room,'kitchen');
+  assert.equal(guest.stream.events('office-sound').at(-1).kind,'flush');
+  await walk(guest,'y',590);
+  assert.equal(current(guest).room,'toilet');
+});

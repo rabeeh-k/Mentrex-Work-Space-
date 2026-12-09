@@ -47,7 +47,7 @@ function validSignal(signal) {
 }
 
 export function officeServer() {
-  const players=new Map(), boards=new Map();
+  const players=new Map(), boards=new Map(), invites=new Map();
   const meetingIce=iceServers();
   let lockOwner=null;
   const visible=()=>Array.from(players.values()).filter(session=>session.stream);
@@ -60,12 +60,40 @@ export function officeServer() {
   const publish=(name,data,filter=()=>true)=>{
     for (const {stream,player} of visible()) if(filter(player)&&!stream.writableNeedDrain) writeEvent(stream,name,data);
   };
+  const callMember=({player,call})=>({id:player.id,name:player.name,...call});
+  const findPlayer=id=>visible().find(session=>session.player.id===id);
+  const nearby=(a,b)=>Boolean(b)&&a.player.room!=='toilet'&&nearbyPlayers(a.player,[b.player]).length>0;
+  function sendTo(session,event,data) {
+    if(session.stream&&!session.stream.writableNeedDrain) writeEvent(session.stream,event,data);
+  }
+  function publishHuddle(a) {
+    const b=a.pair;
+    if(!b) return;
+    const members=[a,b].filter(session=>session.call).map(callMember);
+    for(const [session,peer] of [[a,b],[b,a]]){
+      sendTo(session,'near-call',{peerName:peer.player.name,peerId:peer.player.id,members,occupants:2});
+    }
+  }
+  function endHuddle(a) {
+    const b=a.pair;
+    if(!b) return;
+    for(const session of [a,b]){
+      session.pair=null;
+      session.call=null;
+      sendTo(session,'near-call',null);
+    }
+    publishMeeting();
+  }
+  function changeCall(session) {
+    if(session.pair) publishHuddle(session);
+    else publishMeeting();
+  }
   function meetingState() {
     const room=visible().filter(({player})=>player.room==='meeting');
     return {
       lockOwner,
       occupants:room.length,
-      members:room.filter(({call})=>call).map(({player,call})=>({id:player.id,name:player.name,...call})),
+      members:room.filter(({call,pair})=>call&&!pair).map(callMember),
     };
   }
   function publishMeeting() {
@@ -74,17 +102,30 @@ export function officeServer() {
     publish('meeting',{...state,members:[]},player=>player.room!=='meeting');
   }
   function exitMeeting(session) {
-    const changed=Boolean(session.call)||lockOwner===session.player.id;
-    session.call=null;
+    if(!session.pair) session.call=null;
     if(lockOwner===session.player.id) lockOwner=null;
-    return changed;
+  }
+  function removeFromActivities(session) {
+    endHuddle(session);
+    exitMeeting(session);
+    invites.delete(session.player.id);
+    session.player.seat=null;
+    session.player.working=false;
+    if(session.player.room==='toilet'){
+      Object.assign(session.player,{x:469,y:538,room:'kitchen'});
+    }
   }
   function updateRoom(session) {
     const previous=session.player.room;
     const room=roomAt(session.player.x,session.player.y);
+    if(room===previous) return;
     session.player.room=room;
-    if(previous==='meeting'&&room!=='meeting') exitMeeting(session);
-    if(room!==previous&&(room==='meeting'||previous==='meeting')) publishMeeting();
+    if(previous==='meeting') exitMeeting(session);
+    if(room==='meeting'||previous==='meeting') publishMeeting();
+    if(room==='toilet') endHuddle(session);
+    if(previous==='toilet'){
+      publish('office-sound',{kind:'flush'},p=>p.room==='kitchen'||p.id===session.player.id);
+    }
   }
   const server=createServer(async (req,res)=>{
     const url=new URL(req.url,'http://localhost');
@@ -118,8 +159,7 @@ export function officeServer() {
         session.stream=null;
         session.disconnected=Date.now();
         session.dx=session.dy=0;
-        session.player.seat=null;
-        exitMeeting(session);
+        removeFromActivities(session);
         if(session.player.room==='meeting') publishMeeting();
       });
       return;
@@ -133,8 +173,8 @@ export function officeServer() {
         if(players.size>=60) return json(res,503,{error:'The office is full.'});
         const token=randomUUID();
         const color=colors.includes(data.color)?data.color:colors[players.size%colors.length];
-        const player={id:randomUUID(),name,color,...entrancePosition(),room:'entry',dir:'down',moving:false,seat:null,status:'Available',effect:null};
-        players.set(token,{player,seq:-1,dx:0,dy:0,lastInput:0,lastAction:0,disconnected:Date.now(),stream:null,call:null,signalWindow:0,signalCount:0});
+        const player={id:randomUUID(),name,color,...entrancePosition(),room:'entry',dir:'down',moving:false,seat:null,status:'Available',effect:null,energy:100,working:false};
+        players.set(token,{player,seq:-1,dx:0,dy:0,lastInput:0,lastAction:0,disconnected:Date.now(),stream:null,call:null,pair:null,coffeeAt:0,signalWindow:0,signalCount:0});
         return json(res,200,{token,player});
       }
       const session=players.get(data.token);
@@ -142,7 +182,7 @@ export function officeServer() {
       const {player}=session;
       if(data.type==='leave'){
         players.delete(data.token);
-        exitMeeting(session);
+        removeFromActivities(session);
         if(player.room==='meeting') publishMeeting();
         session.stream.end();
         return json(res,200,{ok:true});
@@ -160,9 +200,13 @@ export function officeServer() {
         return json(res,200,{ok:true});
       }
       if(data.type==='meeting-signal'){
-        if(player.room!=='meeting'||!session.call) return json(res,403,{error:'Join the meeting call first.'});
-        const target=visible().find(peer=>peer.player.id===data.target&&peer.player.room==='meeting'&&peer.call?.callId===data.targetCall);
-        if(!target?.call||target===session) return json(res,409,{error:'That participant left the call.'});
+        if(!session.call) return json(res,403,{error:'Join the call first.'});
+        const target=findPlayer(data.target);
+        const sameCall=session.pair?target===session.pair:
+          player.room==='meeting'&&target?.player.room==='meeting'&&!target.pair;
+        if(!sameCall||!target?.call||target===session||target.call.callId!==data.targetCall){
+          return json(res,409,{error:'That participant left the call.'});
+        }
         if(!validSignal(data.signal)) return json(res,400,{error:'Invalid call signal.'});
         const now=Date.now();
         if(now-session.signalWindow>10_000){session.signalWindow=now;session.signalCount=0;}
@@ -173,29 +217,58 @@ export function officeServer() {
         return json(res,200,{ok:true});
       }
       if(data.type==='meeting-media'){
-        if(!['join','leave','camera'].includes(data.mode)) return json(res,400,{error:'Invalid media action.'});
-        if(data.mode==='leave'){
-          session.call=null;
-          publishMeeting();
+        if(!['join','leave','camera','end'].includes(data.mode)) return json(res,400,{error:'Invalid media action.'});
+        if(data.mode==='end'||data.mode==='leave'){
+          if(session.pair) endHuddle(session);
+          else{
+            session.call=null;
+            publishMeeting();
+          }
           return json(res,200,{ok:true});
         }
-        if(player.room!=='meeting') return json(res,403,{error:'Enter the meeting room first.'});
+        if(!session.pair&&player.room!=='meeting') return json(res,403,{error:'Enter the meeting room or accept a nearby call first.'});
         if(data.mode==='join'){
           const members=meetingState().members;
-          if(!session.call&&members.length>=6) return json(res,409,{error:'The call already has six participants.'});
+          if(!session.pair&&!session.call&&members.length>=6) return json(res,409,{error:'The call already has six participants.'});
           session.call??={callId:randomUUID(),video:false};
         }else{
           if(!session.call||data.callId!==session.call.callId||typeof data.enabled!=='boolean') return json(res,400,{error:'Join voice before changing the camera.'});
           session.call.video=data.enabled;
         }
-        publishMeeting();
+        changeCall(session);
         return json(res,200,{callId:session.call.callId,iceServers:meetingIce});
       }
       const now=Date.now();
       if(now-session.lastAction<250) return json(res,429,{error:'Try again in a moment.'});
       session.lastAction=now;
       const all=snapshot();
-      if(data.type==='meeting-lock'){
+      if(data.type==='near-call-invite'){
+        const target=findPlayer(data.target);
+        if(!nearby(session,target)||target===session) return json(res,409,{error:'Walk closer to that teammate.'});
+        if(session.pair||target.pair||session.call||target.call) return json(res,409,{error:'Someone is already in a call.'});
+        if(invites.get(target.player.id)?.until>now) return json(res,409,{error:'That teammate already has a pending invite.'});
+        const invitation={from:player.id,name:player.name,until:now+20_000};
+        invites.set(target.player.id,invitation);
+        sendTo(target,'near-call-invite',invitation);
+        return json(res,200,{ok:true});
+      }else if(data.type==='near-call-reply'){
+        const invitation=invites.get(player.id);
+        if(!invitation||invitation.from!==data.from||invitation.until<=now){
+          return json(res,409,{error:'That call invitation expired.'});
+        }
+        invites.delete(player.id);
+        const caller=findPlayer(invitation.from);
+        if(data.accept!==true){
+          if(caller) sendTo(caller,'notice',{text:player.name+' declined the call.'});
+          return json(res,200,{ok:true});
+        }
+        if(!nearby(session,caller)||session.call||caller.call||session.pair||caller.pair){
+          return json(res,409,{error:'This teammate is no longer available nearby.'});
+        }
+        session.pair=caller;
+        caller.pair=session;
+        publishHuddle(session);
+      }else if(data.type==='meeting-lock'){
         if(player.room!=='meeting') return json(res,403,{error:'Enter the meeting room to change its lock.'});
         if(typeof data.locked!=='boolean') return json(res,400,{error:'Invalid lock action.'});
         if(lockOwner&&lockOwner!==player.id) return json(res,409,{error:'The person who locked the room can unlock it.'});
@@ -229,7 +302,7 @@ export function officeServer() {
       }else if(data.type==='status'&&Object.hasOwn(presence,data.status)){
         player.status=data.status;
       }else if(data.type==='interact'){
-        if(player.seat){player.seat=null;return json(res,200,{ok:true});}
+        if(player.seat){player.seat=null;player.working=false;return json(res,200,{ok:true});}
         const spot=nearSpot(player,all);
         if(!spot) return json(res,409,{error:'Move closer to an available spot.'});
         if(lockOwner&&player.room!=='meeting'&&roomAt(spot.x,spot.y)==='meeting'){
@@ -237,10 +310,15 @@ export function officeServer() {
         }
         if(spot.kind==='seat'){
           player.x=spot.x;player.y=spot.y;player.seat=spot.id;player.moving=false;
+          player.working=spot.work;
+          if(spot.work) player.dir=spot.facing;
           updateRoom(session);
         }else if(spot.kind==='coffee'){
-          player.effect={text:'☕',until:now+3800};
-          return json(res,200,{notice:'Coffee ready'});
+          if(session.coffeeAt&&now-session.coffeeAt<12_000) return json(res,409,{error:'Finish your coffee first.'});
+          session.coffeeAt=now;
+          player.energy=Math.min(100,player.energy+35);
+          player.effect={text:'☕',until:now+3000};
+          return json(res,200,{notice:'Coffee · +35 energy'});
         }else{
           return json(res,200,{board:spot.id,text:boards.get(spot.id)||''});
         }
@@ -260,6 +338,11 @@ export function officeServer() {
   let ticks=0;
   const timer=setInterval(()=>{
     const now=Date.now();
+    ticks++;
+    if(ticks%30===0){
+      for(const [id,invite] of invites) if(invite.until<=now) invites.delete(id);
+    }
+    let bathroomOwner=visible().find(({player})=>player.room==='toilet')?.player.id;
     for(const [token,session] of players){
       if(!session.stream){
         if(now-session.disconnected>45_000) players.delete(token);
@@ -267,20 +350,27 @@ export function officeServer() {
       }
       const {player}=session;
       if(player.effect?.until<now) player.effect=null;
+      if(ticks%30===0){
+        const recovery=player.seat?.startsWith('hangout-')?4:0;
+        player.energy=Math.max(0,Math.min(100,player.energy+(player.working?-2:recovery)));
+      }
       const dx=now-session.lastInput<=900?session.dx:0;
       const dy=now-session.lastInput<=900?session.dy:0;
       player.moving=false;
       if(dx||dy){
         player.seat=null;
+        player.working=false;
         const scale=speed/30/Math.hypot(dx,dy);
-        const next=move(player,dx*scale,dy*scale,Boolean(lockOwner));
+        const next=move(player,dx*scale,dy*scale,Boolean(lockOwner),Boolean(bathroomOwner));
         player.moving=player.x!==next.x||player.y!==next.y;
         player.x=next.x;player.y=next.y;
         player.dir=dx?(dx<0?'left':'right'):(dy<0?'up':'down');
         updateRoom(session);
+        if(player.room==='toilet') bathroomOwner=player.id;
+        else if(bathroomOwner===player.id) bathroomOwner=null;
       }
     }
-    if(++ticks%2===0) publish('state',snapshot());
+    if(ticks%2===0) publish('state',snapshot());
   }, 1000/30);
   timer.unref();
   server.on('close',()=>clearInterval(timer));
