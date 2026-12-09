@@ -28,9 +28,9 @@ h1, h2, p { margin: 0; }
 label, legend { color: var(--muted); font-size: 13px; font-weight: 600; }
 
 #office { position: fixed; inset: 0; overflow: hidden; isolation: isolate; }
-#map, #bubbles { position: absolute; inset: 0; width: 100%; height: 100%; }
+#map, #bubbles, #meeting-media { position: absolute; inset: 0; width: 100%; height: 100%; }
 #map { display: block; image-rendering: pixelated; }
-#bubbles { pointer-events: none; }
+#bubbles, #meeting-media { pointer-events: none; }
 .bubble {
   --tail: 50%;
   position: absolute;
@@ -149,20 +149,50 @@ dialog p { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .sound-toggle { display: flex; align-items: center; gap: 6px; }
+#meeting-media video {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  object-fit: cover;
+  border: 2px solid #f6e5d0;
+  border-radius: 9px;
+  background: #151515;
+  box-shadow: 0 3px 14px #0009;
+}
+#meeting-media audio { display: none; }
 .meeting {
   position: absolute;
-  top: max(10px, env(safe-area-inset-top));
-  left: max(10px, env(safe-area-inset-left));
-  width: min(370px, calc(100% - 65px));
-  padding: 11px;
+  left: 50%;
+  bottom: max(54px, calc(env(safe-area-inset-bottom) + 45px));
+  translate: -50% 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 14px;
+  width: max-content;
+  max-width: calc(100% - 20px);
+  padding: 8px 10px;
   background: #202020f5;
   border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: 0 4px 18px #0005;
 }
-.meeting h2 { font-size: 15px; }
-#meeting-summary { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
-.meeting-actions, .meeting-videos { display: flex; flex-wrap: wrap; gap: 5px; }
+.meeting h2 { font-size: 13px; }
+#meeting-summary { margin-top: 2px; color: var(--muted); font-size: 12px; }
+.meeting-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
 .meeting-actions button { padding: 6px 8px; font-size: 12px; }
-.meeting-videos video { width: min(155px, 47%); aspect-ratio: 16/9; object-fit: cover; border-radius: 7px; background: #111; margin-top: 5px; }
-.meeting-videos audio { display: none; }
+#meeting-error { flex-basis: 100%; text-align: center; margin-top: 0; }
+#hud:has(.meeting:not([hidden])) .composer {
+  bottom: max(119px, calc(env(safe-area-inset-bottom) + 110px));
+}
+@media (pointer: coarse) {
+  .meeting { bottom: max(89px, calc(env(safe-area-inset-bottom) + 78px)); }
+  #hud:has(.meeting:not([hidden])) .composer {
+    bottom: max(172px, calc(env(safe-area-inset-bottom) + 161px));
+  }
+}
+@media (max-width: 430px) {
+  .meeting-status { text-align: center; flex-basis: 100%; }
+}

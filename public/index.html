@@ -10,6 +10,7 @@
 <body>
   <main id="office" aria-label="Mentrex Workspace">
     <canvas id="map" aria-label="Mentrex office floor plan"></canvas>
+    <div id="meeting-media"></div>
     <div id="bubbles"></div>
     <p id="chat-announcement" class="visually-hidden" role="status" aria-atomic="true"></p>
 
@@ -42,15 +43,16 @@
       </details>
 
       <section id="meeting" class="meeting" aria-label="Meeting room controls" hidden>
-        <h2>Meeting room</h2>
-        <p id="meeting-summary" role="status"></p>
+        <div class="meeting-status">
+          <h2>Meeting room</h2>
+          <p id="meeting-summary" role="status"></p>
+        </div>
         <div class="meeting-actions">
           <button id="meeting-voice" type="button" class="primary">Join voice</button>
           <button id="meeting-mute" type="button" hidden>Mute mic</button>
           <button id="meeting-camera" type="button" hidden>Turn camera on</button>
           <button id="meeting-lock" type="button">Lock room</button>
         </div>
-        <div id="meeting-videos" class="meeting-videos"></div>
         <p id="meeting-error" class="error" role="alert"></p>
       </section>
 

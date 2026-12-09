@@ -116,7 +116,7 @@ function rememberBubble(message) {
   bubbles.set(message.sender,{element,expires:performance.now()+Math.min(11_000,4_500+message.text.length*36)});
   $('chat-announcement').textContent=sender+': '+message.text;
 }
-function placeBubbles(now) {
+function placeBubbles(now,cameraTops) {
   const placed=[];
   for(const [id,{element,expires}] of [...bubbles].reverse()){
     const sprite=sprites.get(id);
@@ -127,7 +127,7 @@ function placeBubbles(now) {
     }
     const {width,height,scale,x,y}=frameView;
     const anchorX=x+sprite.x*scale;
-    const anchorY=y+(sprite.y-41)*scale;
+    const anchorY=cameraTops.get(id)??y+(sprite.y-41)*scale;
     const w=element.offsetWidth, h=element.offsetHeight;
     const left=Math.round(Math.max(8,Math.min(width-w-8,anchorX-w/2)));
     let top=Math.min(height-h-12,anchorY-h-8);
@@ -198,7 +198,10 @@ function frame(now){
     sprites.set(p.id,next);return next;
   }):[{...preview,color:chosen}];
   frameView=paint(map,drawn,player?.id||preview.id,now,zoom,meeting.locked);
-  if(bubbles.size&&frameView) placeBubbles(now);
+  if(frameView){
+    const cameraTops=meeting.placeCameras(frameView,sprites);
+    if(bubbles.size) placeBubbles(now,cameraTops);
+  }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

@@ -6,18 +6,18 @@ const camera=$('meeting-camera');
 const lock=$('meeting-lock');
 const summary=$('meeting-summary');
 const error=$('meeting-error');
-const tiles=$('meeting-videos');
+const mediaLayer=$('meeting-media');
 
 export function setupMeeting(action, sound) {
   let self=null, room={lockOwner:null,occupants:0,members:[]};
   let microphone=null, cameraTrack=null, callId=null, iceServers=[];
   let joining=false, changingCamera=false, changingLock=false, generation=0;
   const peers=new Map(), earlySignals=[];
+  const cameraTops=new Map();
   const localPreview=document.createElement('video');
   localPreview.autoplay=localPreview.playsInline=localPreview.muted=true;
   localPreview.setAttribute('aria-label','Your camera');
-  localPreview.hidden=true;
-  tiles.append(localPreview);
+  mediaLayer.append(localPreview);
 
   function render() {
     panel.hidden=!self;
@@ -40,10 +40,6 @@ export function setupMeeting(action, sound) {
     camera.setAttribute('aria-pressed',String(Boolean(cameraTrack)));
     lock.disabled=changingLock||Boolean(room.lockOwner&&room.lockOwner!==self);
     lock.textContent=room.lockOwner?'Unlock room':'Lock room';
-    for(const [id,peer] of peers){
-      const video=room.members.find(member=>member.id===id)?.video;
-      peer.video.hidden=!video;
-    }
   }
 
   function removePeer(id) {
@@ -66,7 +62,7 @@ export function setupMeeting(action, sound) {
     cameraTrack?.stop();
     microphone=cameraTrack=null;
     localPreview.srcObject=null;
-    localPreview.hidden=true;
+    localPreview.style.visibility='hidden';
     render();
   }
 
@@ -88,10 +84,9 @@ export function setupMeeting(action, sound) {
     const video=document.createElement('video');
     video.autoplay=video.playsInline=video.muted=true;
     video.setAttribute('aria-label',member.name+' camera');
-    video.hidden=true;
     const audio=document.createElement('audio');
     audio.autoplay=true;
-    tiles.append(video,audio);
+    mediaLayer.append(video,audio);
     const peer={member,connection,video,audio,candidates:[],work:Promise.resolve()};
     peers.set(member.id,peer);
     connection.addEventListener('track',event=>{
@@ -229,14 +224,15 @@ export function setupMeeting(action, sound) {
       }));
       if(generation!==attempt) return;
       localPreview.srcObject=next?new MediaStream([next]):null;
-      localPreview.hidden=!next;
+      if(next) localPreview.play().catch(()=>{});
+      else localPreview.style.visibility='hidden';
       await action('meeting-media',{mode:'camera',enabled:Boolean(next),callId:requestedCall});
     }catch(failure){
       next?.stop();
       cameraTrack?.stop();
       cameraTrack=null;
       localPreview.srcObject=null;
-      localPreview.hidden=true;
+      localPreview.style.visibility='hidden';
       if(generation===attempt){
         action('meeting-media',{mode:'camera',enabled:false,callId:requestedCall}).catch(()=>{});
         error.textContent=failure.name==='NotAllowedError'?'Allow camera access to turn on video.':failure.message;
@@ -257,7 +253,48 @@ export function setupMeeting(action, sound) {
     finally{changingLock=false;render();}
   });
 
+  function placeCameras(view, sprites) {
+    cameraTops.clear();
+    if(!cameraTrack&&!peers.size) return cameraTops;
+    const {width,height,scale,x,y}=view;
+    const cardWidth=Math.round(Math.max(84,Math.min(140,width*0.14)));
+    const cardHeight=Math.round(cardWidth*9/16);
+    const cameras=[[self,localPreview,Boolean(cameraTrack)]];
+    const placed=[];
+    for(const member of room.members){
+      const peer=peers.get(member.id);
+      if(peer) cameras.push([member.id,peer.video,member.video]);
+    }
+    for(const [id,video,enabled] of cameras){
+      const avatar=sprites.get(id);
+      const track=video.srcObject?.getVideoTracks()[0];
+      const ready=enabled&&track?.readyState==='live'&&!track.muted&&video.readyState>=2&&video.videoWidth>0;
+      const anchorX=avatar?x+avatar.x*scale:0;
+      const anchorY=avatar?y+(avatar.y-41)*scale:0;
+      if(!avatar||!ready||anchorX<0||anchorX>width||anchorY<0||anchorY>height){
+        video.style.visibility='hidden';
+        continue;
+      }
+      const left=Math.round(Math.max(8,Math.min(width-cardWidth-8,anchorX-cardWidth/2)));
+      let top=anchorY-cardHeight-8;
+      for(const other of placed){
+        if(left<other.right&&left+cardWidth>other.left&&top<other.bottom&&top+cardHeight>other.top){
+          top=other.top-cardHeight-7;
+        }
+      }
+      top=Math.round(Math.max(8,top));
+      placed.push({left,right:left+cardWidth,top,bottom:top+cardHeight});
+      video.style.width=cardWidth+'px';
+      video.style.height=cardHeight+'px';
+      video.style.transform='translate('+left+'px, '+top+'px)';
+      video.style.visibility='visible';
+      cameraTops.set(id,top);
+    }
+    return cameraTops;
+  }
+
   return {
+    placeCameras,
     enter(playerId) {
       if(playerId===self) return;
       self=playerId;
