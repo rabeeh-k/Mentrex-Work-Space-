@@ -1,10 +1,12 @@
-import { colors, move, nearbyPlayers, nearPlayer, nearSpot, presence, roomName, rooms, spawn, speed } from './office.js';
+import { colors, move, nearbyPlayers, nearPlayer, nearSpot, roomName, spawn, speed } from './office.js';
 import { paint } from './art.js';
 
 const $=id=>document.getElementById(id);
 const join=$('join'), map=$('map'), connection=$('connection'), chatText=$('chat-text');
 const interact=$('interact'), wave=$('wave'), status=$('status'), board=$('board'), scope=$('scope');
-const chatBody=$('chat-body'), chatToggle=$('chat-toggle'), leave=$('leave');
+const composer=$('chat-form'), chatToggle=$('chat-toggle'), leave=$('leave');
+const hud=$('hud'), menu=$('menu'), bubbleLayer=$('bubbles');
+const bubbles=new Map();
 function readPreference(key) {
   try { return localStorage.getItem('mentrex.'+key); } catch { return null; }
 }
@@ -13,17 +15,15 @@ function savePreference(key,value) {
 }
 $('name').value=readPreference('name')||'';
 const audiences={
-  nearby:['Message nearby teammates…','Walk up to a teammate to start a conversation.'],
-  direct:['Send a direct message…','Only you and the selected teammate can see this conversation.'],
-  room:['Message this room…','Say hello to people in this room.'],
-  office:['Message the office…','Messages sent to the entire office appear here.'],
+  nearby:'Message nearby teammates…',
+  room:'Message this room…',
+  office:'Message the office…',
 };
 const keyMap={arrowup:'w',arrowleft:'a',arrowdown:'s',arrowright:'d',w:'w',a:'a',s:'s',d:'d'};
-const held=new Set(), sprites=new Map(), messages=[];
+const held=new Set(), sprites=new Map();
 const savedColor=readPreference('color');
-let zoom=1, directTarget=null, nearbyKey='';
-const directOption=scope.querySelector('option[value=direct]');
-let chosen=colors.includes(savedColor)?savedColor:colors[0], player=null, players=[], token, events, online=false, seq=0, activeBoard, toastTimer, uiKey='';
+let zoom=1, nearbyKey='', frameView;
+let chosen=colors.includes(savedColor)?savedColor:colors[0], player=null, players=[], token, events, online=false, seq=0, activeBoard, toastTimer;
 
 const elem=(tag,text,style)=>{
   const el=document.createElement(tag);
@@ -61,75 +61,63 @@ function release(){
 setInterval(()=>{if(held.size)sendDirection();},250);
 function setOnline(value, label){
   online=value;
-  connection.classList.toggle('live',value);
-  connection.replaceChildren(elem('i'),document.createTextNode(label));
+  connection.textContent=label;
   status.disabled=!value;
+  chatToggle.disabled=!value;
   chatText.disabled=!value;
-  $('chat-form').querySelector('button').disabled=!value;
-  uiKey='';
+  composer.querySelector('button[type=submit]').disabled=!value;
 }
-function renderMessages(){
-  const log=$('messages');
-  const relevant=messages.filter(m=>{
-    if(m.scope!==scope.value) return false;
-    if(m.scope==='room') return m.room===player?.room;
-    if(m.scope==='direct') return m.sender===directTarget?.id||m.recipient===directTarget?.id;
-    return true;
-  });
-  if(!relevant.length) log.replaceChildren(elem('p',audiences[scope.value][1]));
-  else log.replaceChildren(...relevant.map(m=>{
-    const row=elem('p'), name=elem('b',m.name);
-    name.style.color=m.color;
-    row.append(name,document.createTextNode(' '+m.text));
-    return row;
-  }));
-  log.scrollTop=log.scrollHeight;
+function rememberBubble(message) {
+  bubbles.get(message.sender)?.element.remove();
+  const element=elem('div',null,'bubble');
+  const sender=message.scope==='direct'?message.name+' · Direct':message.name;
+  element.append(elem('strong',sender),elem('span',message.text));
+  element.style.visibility='hidden';
+  bubbleLayer.append(element);
+  bubbles.set(message.sender,{element,expires:performance.now()+Math.min(11_000,4_500+message.text.length*36)});
+  $('chat-announcement').textContent=sender+': '+message.text;
 }
-function openDirect(target,focus=true){
-  directTarget=target;
-  directOption.disabled=false;
-  directOption.hidden=false;
-  directOption.textContent='To '+target.name;
-  scope.value='direct';
-  updateAudience();
-  showChat(true);
-  if(focus) chatText.focus();
+function placeBubbles(now) {
+  const placed=[];
+  for(const [id,{element,expires}] of [...bubbles].reverse()){
+    const sprite=sprites.get(id);
+    if(now>=expires||!sprite){
+      element.remove();
+      bubbles.delete(id);
+      continue;
+    }
+    const {width,height,scale,x,y}=frameView;
+    const anchorX=x+sprite.x*scale;
+    const anchorY=y+(sprite.y-41)*scale;
+    const w=element.offsetWidth, h=element.offsetHeight;
+    const left=Math.round(Math.max(8,Math.min(width-w-8,anchorX-w/2)));
+    let top=Math.min(height-h-12,anchorY-h-8);
+    for(const other of placed){
+      if(left<other.right&&left+w>other.left&&top<other.bottom&&top+h>other.top){
+        top=other.top-h-6;
+      }
+    }
+    top=Math.round(Math.max(8,top));
+    placed.push({left,right:left+w,top,bottom:top+h});
+    element.style.left=left+'px';
+    element.style.top=top+'px';
+    element.style.setProperty('--tail',Math.round(anchorX-left)+'px');
+    element.style.visibility='visible';
+  }
 }
 function renderNearby(){
-  const list=$('nearby');
   const people=online&&player?nearbyPlayers(player,players):[];
   const key=JSON.stringify(people.map(person=>[person.id,person.name]));
   if(key===nearbyKey) return;
   nearbyKey=key;
-  list.hidden=!people.length;
-  list.replaceChildren(...people.map(person=>{
-    const row=elem('li'), button=elem('button',person.name);
-    button.type='button';
-    button.append(elem('span','Message'));
-    button.setAttribute('aria-label','Message '+person.name);
-    button.addEventListener('click',()=>openDirect(person));
-    row.append(button);
-    return row;
-  }));
+  const selected=scope.selectedOptions[0];
+  const options=people.map(person=>new Option('To '+person.name,'direct:'+person.id));
+  if(selected?.value.startsWith('direct:')&&!options.some(option=>option.value===selected.value)){
+    options.push(new Option(selected.text,selected.value));
+  }
+  $('direct-options').replaceChildren(...options);
+  scope.value=selected?.value||'nearby';
 }
-function renderPeople(){
-  $('count').textContent=players.length+' online';
-  const nodes=players.map(p=>{
-    const li=elem('li'), dot=elem('span','','person-dot');
-    dot.style.setProperty('--dot',presence[p.status]);
-    li.append(dot,elem('span',p.name+(p.id===player?.id?' (you)':''),'person-name'),
-      elem('span',roomName(p.room)+' · '+p.status,'person-detail'));
-    return li;
-  });
-  $('roster').replaceChildren(...(nodes.length?nodes:[elem('li','Join to see who’s in the office.','empty')]));
-}
-const directory=new Map(rooms.filter(r=>r.type).map(r=>{
-  const li=elem('li'), dot=elem('span','','room-dot');
-  dot.style.setProperty('--dot',r.color);
-  li.append(dot,elem('span',r.name),elem('span',r.type,'room-detail'));
-  $('directory').append(li);
-  return [r.id,li];
-}));
 for(const [index,color] of colors.entries()){
   const names=['Mint','Amber','Lavender','Blue','Rose','Lime'];
   const button=elem('button');
@@ -166,11 +154,11 @@ function frame(now){
     }
     sprites.set(p.id,next);return next;
   }):[{...preview,color:chosen}];
-  paint(map,drawn,player?.id||preview.id,now,zoom);
+  frameView=paint(map,drawn,player?.id||preview.id,now,zoom);
+  if(bubbles.size&&frameView) placeBubbles(now);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-renderMessages();
 
 function connect(session){
   token=session.token;
@@ -186,38 +174,18 @@ function connect(session){
     if(!current)return;
     const roomChanged=player.room!==current.room;
     player=current;
-    if(roomChanged){
-      renderMessages();
-      if(board.open)board.close();
-    }
+    if(roomChanged&&board.open) board.close();
     const activeIds=new Set(players.map(p=>p.id));
     for(const id of sprites.keys()) if(!activeIds.has(id))sprites.delete(id);
-    const nextKey=JSON.stringify(players.map(p=>[p.id,p.room,p.status]));
-    if(nextKey!==uiKey){
-      uiKey=nextKey;
-      renderPeople();
-      $('location').textContent='⌖ '+roomName(player.room);
-      status.value=player.status;
-      for(const [id,li] of directory) li.setAttribute('aria-current',String(id===player.room));
-    }
+    if(status.value!==player.status) status.value=player.status;
     renderNearby();
     const spot=nearSpot(player,players), target=nearPlayer(player,players);
-    interact.disabled=!online||(!spot&&!player.seat);
+    interact.hidden=interact.disabled=!online||(!spot&&!player.seat);
     interact.lastElementChild.textContent=player.seat?'Stand up':spot?.label||'Interact';
-    wave.disabled=!online||!target;
+    wave.hidden=wave.disabled=!online||!target;
     wave.lastElementChild.textContent=target?'Wave to '+target.name:'Wave';
   });
-  stream.addEventListener('chat',event=>{
-    const message=JSON.parse(event.data);
-    messages.push(message);
-    if(messages.length>100)messages.shift();
-    if(message.scope==='office'&&scope.value!=='office') toast(message.name+' · '+message.text);
-    if(message.scope==='direct'&&message.sender!==player?.id){
-      if(!directTarget||!chatText.value.trim()) openDirect({id:message.sender,name:message.name},false);
-      else toast('Direct message from '+message.name);
-    }
-    renderMessages();
-  });
+  stream.addEventListener('chat',event=>rememberBubble(JSON.parse(event.data)));
   stream.addEventListener('notice',event=>toast(JSON.parse(event.data).text));
   stream.addEventListener('board',event=>{
     const revision=JSON.parse(event.data);
@@ -228,9 +196,8 @@ function connect(session){
   stream.addEventListener('error',()=>{
     release();
     setOnline(false,'Reconnecting');
-    interact.disabled=wave.disabled=true;
+    interact.hidden=interact.disabled=wave.hidden=wave.disabled=true;
     players=[];
-    renderPeople();
     renderNearby();
     if(stream.readyState===EventSource.CLOSED){
       resetOffice('Connection expired. Enter again to rejoin.');
@@ -247,7 +214,7 @@ join.addEventListener('submit',async event=>{
     savePreference('name',name);
     savePreference('color',chosen);
     join.hidden=true;
-    leave.hidden=false;
+    hud.hidden=false;
     document.activeElement.blur();
   }catch(error){$('join-error').textContent=error.message;}
   finally{button.disabled=false;}
@@ -257,22 +224,22 @@ function resetOffice(message='') {
   events=null;
   held.clear();
   sprites.clear();
-  messages.length=0;
+  bubbles.clear();
+  bubbleLayer.replaceChildren();
+  $('chat-announcement').textContent='';
   players=[];
   player=null;
   token=null;
   zoom=1;
-  directTarget=null;
-  directOption.hidden=directOption.disabled=true;
   scope.value='nearby';
+  showChat(false);
+  chatText.value='';
+  hud.hidden=true;
+  menu.open=false;
   join.hidden=false;
-  leave.hidden=true;
-  interact.disabled=wave.disabled=true;
-  $('location').textContent='⌖ Entrance';
+  interact.hidden=interact.disabled=wave.hidden=wave.disabled=true;
   $('join-error').textContent=message;
-  for(const li of directory.values()) li.removeAttribute('aria-current');
   setOnline(false,'Offline');
-  renderPeople();
   renderNearby();
   updateAudience();
 }
@@ -290,11 +257,31 @@ for(const [id,delta] of [['zoom-out',-0.3],['zoom-in',0.3]]){
   $(id).addEventListener('click',()=>{zoom=Math.max(1,Math.min(2.2,zoom+delta));});
 }
 function showChat(visible) {
-  chatBody.hidden=!visible;
-  chatToggle.textContent=visible?'Hide':'Show';
+  composer.hidden=!visible;
   chatToggle.setAttribute('aria-expanded',String(visible));
+  if(visible){
+    menu.open=false;
+    chatText.focus();
+  }else{
+    document.activeElement?.blur();
+  }
 }
-chatToggle.addEventListener('click',()=>showChat(chatBody.hidden));
+chatToggle.addEventListener('click',()=>showChat(composer.hidden));
+$('chat-close').addEventListener('click',()=>showChat(false));
+map.addEventListener('click',event=>{
+  if(!online||!player||!frameView) return;
+  const {scale,x,y}=frameView;
+  const target=nearbyPlayers(player,players).find(person=>{
+    const sprite=sprites.get(person.id);
+    return sprite&&Math.abs(event.offsetX-x-sprite.x*scale)<15*scale
+      && Math.abs(event.offsetY-y-(sprite.y-16)*scale)<24*scale;
+  });
+  if(target){
+    scope.value='direct:'+target.id;
+    updateAudience();
+    showChat(true);
+  }
+});
 async function interactWithOffice(){
   if(interact.disabled)return;
   try{
@@ -316,18 +303,24 @@ status.addEventListener('change',()=>action('status',{status:status.value}).catc
   status.value=player.status;toast(error.message);
 }));
 function updateAudience(){
-  chatText.placeholder=scope.value==='direct'&&directTarget?'Message '+directTarget.name+'…':audiences[scope.value][0];
-  renderMessages();
+  chatText.placeholder=audiences[scope.value]||'Direct message…';
 }
 scope.addEventListener('change',updateAudience);
 $('chat-form').addEventListener('submit',async event=>{
   event.preventDefault();
   const text=chatText.value;
   if(!text.trim())return;
+  const [audience,target]=scope.value.split(':');
+  const button=composer.querySelector('button[type=submit]');
+  button.disabled=true;
   try{
-    await action('chat',{text,scope:scope.value,target:directTarget?.id});
-    if(chatText.value===text)chatText.value='';
+    await action('chat',{text,scope:target?'direct':audience,target});
+    if(chatText.value===text){
+      chatText.value='';
+      showChat(false);
+    }
   }catch(error){toast(error.message);}
+  finally{button.disabled=!online;}
 });
 $('board-close').addEventListener('click',()=>board.close());
 $('board-form').addEventListener('submit',async event=>{
@@ -356,17 +349,19 @@ $('invite').addEventListener('click',async()=>{
 });
 $('invite-close').addEventListener('click',()=>$('invite-dialog').close());
 window.addEventListener('keydown',event=>{
-  if(event.key==='Escape'&&!chatBody.hidden&&!document.querySelector('dialog[open]')){
-    showChat(false);chatText.blur();return;
+  if(event.key==='Escape'&&!document.querySelector('dialog[open]')){
+    if(!composer.hidden) showChat(false);
+    else if(menu.open){menu.open=false;document.activeElement?.blur();}
+    return;
   }
-  if(!online||event.metaKey||event.ctrlKey||event.altKey||document.querySelector('dialog[open]')||event.target.matches('input,textarea,select,button'))return;
+  if(!online||event.metaKey||event.ctrlKey||event.altKey||document.querySelector('dialog[open]')||event.target.matches('input,textarea,select,button,summary'))return;
   const key=event.key.toLowerCase();
   if(keyMap[key]){
     event.preventDefault();
     if(!held.has(keyMap[key])){held.add(keyMap[key]);sendDirection();}
   }else if(!event.repeat&&key==='e')interactWithOffice();
   else if(!event.repeat&&key==='f'&&!wave.disabled)wave.click();
-  else if(key==='enter'){event.preventDefault();showChat(true);chatText.focus();}
+  else if(key==='enter'){event.preventDefault();showChat(true);}
 });
 window.addEventListener('keyup',event=>{
   const key=keyMap[event.key.toLowerCase()];

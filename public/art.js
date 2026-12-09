@@ -176,17 +176,30 @@ export function avatar(c,x,y,color,{dir='down',moving=false,seat=null,now=0}={})
   }
 }
 export function paint(canvas, players, localId, now, zoom=1){
-  const c=canvas.getContext('2d');c.imageSmoothingEnabled=false;c.clearRect(0,0,size.w,size.h);
+  const {clientWidth:width,clientHeight:height}=canvas;
+  if(!width||!height) return;
+  const density=window.devicePixelRatio||1;
+  const pixelWidth=Math.round(width*density), pixelHeight=Math.round(height*density);
+  if(canvas.width!==pixelWidth||canvas.height!==pixelHeight){
+    canvas.width=pixelWidth;
+    canvas.height=pixelHeight;
+  }
+  const c=canvas.getContext('2d');
+  c.setTransform(density,0,0,density,0,0);
+  c.clearRect(0,0,width,height);
   const local=players.find(p=>p.id===localId);
   const target=local&&nearPlayer(local,players);
+  const scale=Math.min(width/478,height/674)*zoom;
+  const center=(focus,viewport,start,end)=>{
+    const half=viewport/(2*scale);
+    return half*2>=end-start||zoom===1?(start+end)/2:Math.max(start+half,Math.min(end-half,focus));
+  };
+  const x=width/2-center(local?.x??288,width,50,526)*scale;
+  const y=height/2-center(local?.y??350,height,16,706)*scale;
   c.save();
-  if(zoom>1){
-    const width=size.w/zoom, height=size.h/zoom;
-    const x=Math.max(0,Math.min(size.w-width,(local?.x??size.w/2)-width/2));
-    const y=Math.max(0,Math.min(size.h-height,(local?.y??size.h/2)-height/2));
-    c.scale(zoom,zoom);
-    c.translate(-Math.round(x),-Math.round(y));
-  }
+  c.imageSmoothingEnabled=false;
+  c.translate(x,y);
+  c.scale(scale,scale);
   c.drawImage(floor,0,0);
   for(const p of [...players].sort((a,b)=>a.y-b.y)){
     if(p.id===localId){
@@ -201,10 +214,11 @@ export function paint(canvas, players, localId, now, zoom=1){
     c.fillStyle=p.id===localId?'#b9f7df':'#fff0de';
     c.fillText(p.name,Math.round(p.x),Math.round(p.y-34));
     if(p.status) fill(c,Math.round(p.x+w/2-1),Math.round(p.y-39),4,4,presence[p.status]);
-    if(p.effect&&p.effect.until>Date.now()){
+    if(p.effect&&p.effect.text!=='…'&&p.effect.until>Date.now()){
       fill(c,Math.round(p.x+7),Math.round(p.y-26),17,15,'#fff1d9');
       c.font='11px sans-serif';c.fillStyle='#26332f';c.fillText(p.effect.text,p.x+15,p.y-18);
     }
   }
   c.restore();
+  return {width,height,scale,x,y};
 }

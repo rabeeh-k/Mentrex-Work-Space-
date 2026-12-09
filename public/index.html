@@ -3,66 +3,68 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#141b1b">
+  <meta name="theme-color" content="#131313">
   <title>Mentrex Workspace</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand"><span class="logo" aria-hidden="true">▦</span><div>Mentrex <span>Workspace</span></div></div>
-    <div class="top-actions"><span id="connection" class="signal"><i></i> Preview</span><button id="leave" class="invite" type="button" hidden>Leave office</button><button id="invite" class="invite" type="button">↗ Invite</button></div>
-  </header>
+  <main id="office" aria-label="Mentrex Workspace">
+    <canvas id="map" aria-label="Mentrex office floor plan"></canvas>
+    <div id="bubbles"></div>
+    <p id="chat-announcement" class="visually-hidden" role="status" aria-atomic="true"></p>
 
-  <main class="shell">
-    <section class="office" aria-labelledby="floor-title">
-      <header class="section-head"><div><h1 id="floor-title">Office floor</h1><p>Walk up to a teammate to chat or wave.</p></div><span id="location" class="location">⌖ Entrance</span></header>
-      <div class="map-stage">
-        <canvas id="map" width="576" height="696" aria-label="Top-down office map. Workspace 1 and Workspace 2 connect through a passage. The meeting room is off the hangout area. The kitchen leads to the toilet."></canvas>
-        <div class="compass" aria-hidden="true"><span>N</span><span>↑</span></div>
-        <div class="map-key"><span class="glass"></span> Glass partition <span class="door"></span> Doorway</div>
-        <form id="join" class="join">
-          <p class="join-kicker">Mentrex Academy</p>
-          <h2>Enter the office</h2>
-          <label for="name">Display name</label>
-          <input id="name" name="name" maxlength="18" placeholder="Your name" autocomplete="nickname" required>
-          <fieldset><legend>Avatar color</legend><div class="swatches" id="swatches"></div></fieldset>
-          <button class="primary" type="submit">Enter workspace <span>↗</span></button>
-          <p id="join-error" class="error" role="alert"></p>
-        </form>
-      </div>
-      <footer class="controls">
-        <div><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd><span class="control-copy"> or arrow keys</span></div>
-        <button type="button" id="interact" disabled><kbd>E</kbd> <span>Interact</span></button>
-        <button type="button" id="wave" disabled><kbd>F</kbd> <span>Wave</span></button>
-        <div class="camera-controls" aria-label="Camera zoom">
-          <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
-          <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+    <form id="join" class="join">
+      <p class="join-kicker">Mentrex Workspace</p>
+      <h1>Enter the office</h1>
+      <label for="name">Display name</label>
+      <input id="name" name="name" maxlength="18" placeholder="Your name" autocomplete="nickname" required>
+      <fieldset><legend>Avatar color</legend><div class="swatches" id="swatches"></div></fieldset>
+      <button class="primary" type="submit">Enter workspace</button>
+      <p id="join-error" class="error" role="alert"></p>
+    </form>
+
+    <div id="hud" hidden>
+      <details id="menu" class="menu">
+        <summary aria-label="Office menu" title="Office menu">⋯</summary>
+        <div class="menu-content">
+          <p id="connection" role="status">Connecting</p>
+          <label for="status">Availability</label>
+          <select id="status" disabled><option>Available</option><option>Busy</option><option>Do Not Disturb</option><option>Away</option></select>
+          <div class="zoom" aria-label="Camera zoom">
+            <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+            <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+          </div>
+          <button id="invite" type="button">Copy invite link</button>
+          <button id="leave" type="button">Leave office</button>
+          <p class="keys">WASD to move · E to interact · F to wave</p>
         </div>
-      </footer>
+      </details>
+
       <div class="touch" aria-label="Touch movement controls">
         <button type="button" data-key="w" aria-label="Move up">↑</button>
         <button type="button" data-key="a" aria-label="Move left">←</button>
         <button type="button" data-key="s" aria-label="Move down">↓</button>
         <button type="button" data-key="d" aria-label="Move right">→</button>
       </div>
-    </section>
-    <aside class="sidebar" aria-label="Workspace activity">
-      <section class="panel people">
-        <header><h2>People</h2><span id="count">0 online</span></header>
-        <ul id="nearby" aria-label="Nearby teammates" hidden></ul>
-        <ul id="roster" aria-label="Everyone in the office"><li class="empty">Join to see who’s in the office.</li></ul>
-        <label class="status" for="status">Your status <select id="status" disabled><option>Available</option><option>Busy</option><option>Do Not Disturb</option><option>Away</option></select></label>
-      </section>
-      <section class="panel directory">
-        <header><h2>Rooms</h2><span>Floor 01</span></header>
-        <ul id="directory"></ul>
-      </section>
-      <section class="panel chat">
-        <header><h2>Chat</h2><button id="chat-toggle" type="button" aria-controls="chat-body" aria-expanded="true">Hide</button><select id="scope" aria-label="Chat audience"><option value="nearby">Nearby</option><option value="room">This room</option><option value="office">Entire office</option><option value="direct" hidden disabled>Direct</option></select></header>
-        <div id="chat-body"><div id="messages" role="log" aria-label="Chat messages"></div>
-        <form id="chat-form"><input id="chat-text" maxlength="240" aria-label="Message" placeholder="Message nearby teammates…" disabled><button class="primary" type="submit" aria-label="Send message" disabled>↑</button></form></div>
-      </section>
-    </aside>
+
+      <div class="actions">
+        <button type="button" id="interact" hidden><kbd>E</kbd> <span>Interact</span></button>
+        <button type="button" id="wave" hidden><kbd>F</kbd> <span>Wave</span></button>
+        <button type="button" id="chat-toggle" aria-controls="chat-form" aria-expanded="false" disabled>Chat <kbd>↵</kbd></button>
+      </div>
+
+      <form id="chat-form" class="composer" hidden>
+        <select id="scope" aria-label="Chat audience">
+          <option value="nearby">Nearby</option>
+          <option value="room">This room</option>
+          <option value="office">Entire office</option>
+          <optgroup id="direct-options" label="Direct message"></optgroup>
+        </select>
+        <input id="chat-text" maxlength="240" aria-label="Message" placeholder="Message nearby teammates…" autocomplete="off" required disabled>
+        <button class="primary" type="submit" aria-label="Send message" disabled>↑</button>
+        <button id="chat-close" type="button" aria-label="Close chat">×</button>
+      </form>
+    </div>
   </main>
   <dialog id="board">
     <form id="board-form">
