@@ -230,18 +230,17 @@ function build(){
   for(const {laptop:device,facing} of spots){
     if(device) laptop(ctx,device.x,device.y,facing);
   }
-  for(const r of rooms){
-    const [x,y]=r.label;
-    const outside=r.id==='entry';
-    const font=r.w<80?9:10;
-    ctx.font='600 '+font+'px system-ui, sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
-    const w=Math.ceil(ctx.measureText(r.name).width)+14;
-    if(!outside){
-      panel(ctx,x-w/2+1,y-6,w,15,4,'#32231b60');
-      panel(ctx,x-w/2,y-8,w,15,4,'#3c3830');
-    }
-    ctx.fillStyle=outside?'#e2c4a5':'#f7eee0';ctx.fillText(r.name,x,y);
+}
+function roomSign(c,room){
+  const outside=room.id==='entry';
+  const font=room.w<80?9:10;
+  c.font='600 '+font+'px system-ui, sans-serif';c.textAlign='center';c.textBaseline='middle';
+  const w=Math.ceil(c.measureText(room.name).width)+14;
+  if(!outside){
+    panel(c,1-w/2,-6,w,15,4,'#32231b60');
+    panel(c,-w/2,-8,w,15,4,'#3c3830');
   }
+  c.fillStyle=outside?'#e2c4a5':'#f7eee0';c.fillText(room.name,0,0);
 }
 build();
 export function avatar(c,x,y,color,{dir='down',moving=false,seat=null,working=false,energy=100,drinking=false,now=0}={}){
@@ -315,58 +314,68 @@ export function paint(canvas, players, localId, now, zoom=1, {meetingLocked=fals
   const local=players.find(p=>p.id===localId);
   const target=local&&nearPlayer(local,players);
   const slant=-0.09, depth=0.9;
-  const scale=Math.min(width/544,height/624)*zoom;
+  // Rotate the oblique floor projection clockwise by a quarter turn.
+  const scale=Math.min(width/624,height/544)*zoom;
   const center=(focus,viewport,start,end)=>{
     const half=viewport/(2*scale);
     return half*2>=end-start||zoom===1?(start+end)/2:Math.max(start+half,Math.min(end-half,focus));
   };
-  const x=width/2-center((local?.x??288)+(local?.y??350)*slant,width,-20,524)*scale;
-  const y=height/2-center((local?.y??350)*depth,height,8,632)*scale;
-  const project=(worldX,worldY)=>[(worldX+worldY*slant)*scale+x,worldY*depth*scale+y];
-  const unproject=(screenX,screenY)=>{
-    const worldY=(screenY-y)/(depth*scale);
-    return [(screenX-x)/scale-worldY*slant,worldY];
+  const x=width/2-center(-(local?.y??350)*depth,width,-632,-8)*scale;
+  const y=height/2-center((local?.x??288)+(local?.y??350)*slant,height,-20,524)*scale;
+  const project=(worldX,worldY)=>[x-worldY*depth*scale,y+(worldX+worldY*slant)*scale];
+  const avatarAnchor=(worldX,worldY,lift=0)=>{
+    const [left,top]=project(worldX,worldY);
+    return [left,top-lift*scale];
   };
   c.save();
-  c.transform(scale,0,slant*scale,depth*scale,x,y);
+  c.transform(0,scale,-depth*scale,slant*scale,x,y);
   c.drawImage(floor,0,0);
   for(const index of doors.keys()){
     swingingDoor(c,index,doorAngles[index]||0,index===3&&meetingLocked||index===4&&bathroomLocked);
   }
-  if(meetingLocked){
-    const [doorX,doorY]=doors[3];
+  c.restore();
+
+  const atWorld=(worldX,worldY)=>{
+    c.save();
+    c.translate(...project(worldX,worldY));
+    c.scale(scale,scale);
+  };
+  for(const room of rooms){
+    atWorld(...room.label);
+    roomSign(c,room);
+    c.restore();
+  }
+  for(const [locked,index,label] of [[meetingLocked,3,'LOCKED'],[bathroomLocked,4,'IN USE']]){
+    if(!locked) continue;
+    const [doorX,doorY,w,h]=doors[index];
+    atWorld(doorX+w/2,doorY+h/2);
     c.textAlign='center';c.textBaseline='middle';c.font='bold 9px monospace';
-    fill(c,doorX-48,doorY+10,46,14,'#492826');
-    c.fillStyle='#ffe5db';
-    c.fillText('LOCKED',doorX-25,doorY+17);
+    panel(c,-25,6,50,14,4,'#492826');
+    c.fillStyle='#ffe5db';c.fillText(label,0,13);
+    c.restore();
   }
-  if(bathroomLocked){
-    const [doorX,doorY]=doors[4];
-    c.textAlign='center';c.textBaseline='middle';c.font='bold 8px monospace';
-    fill(c,doorX-9,doorY-13,49,12,'#492826');
-    c.fillStyle='#ffe5db';
-    c.fillText('IN USE',doorX+15,doorY-7);
-  }
-  for(const p of [...players].sort((a,b)=>a.y-b.y)){
+  const screenFacing={up:'right',right:'down',down:'left',left:'up'};
+  for(const p of [...players].sort((a,b)=>(a.x-b.x)+(a.y-b.y)*slant)){
+    atWorld(p.x,p.y);
     if(p.id===localId&&!p.seat){
-      ellipse(c,p.x-11,p.y-6,22,12,'#253d39');
-      ellipse(c,p.x-9,p.y-4,18,8,'#acf4bf');
+      ellipse(c,-11,-6,22,12,'#253d39');
+      ellipse(c,-9,-4,18,8,'#acf4bf');
     }
-    if(p.id===target?.id) ellipse(c,p.x-9,p.y-4,18,8,'#f6db96');
+    if(p.id===target?.id) ellipse(c,-9,-4,18,8,'#f6db96');
     const effect=p.effect&&p.effect.until>Date.now()?p.effect.text:null;
-    avatar(c,p.x,p.y,p.color,{...p,now,drinking:effect==='☕'});
+    avatar(c,0,0,p.color,{...p,dir:screenFacing[p.dir]??'left',now,drinking:effect==='☕'});
     c.textAlign='center';c.textBaseline='middle';c.font='600 10px system-ui, sans-serif';
     const w=Math.ceil(c.measureText(p.name).width)+12;
-    panel(c,p.x-w/2,p.y-41,w,13,4,p.id===localId?'#23453d':'#323936');
+    panel(c,-w/2,-41,w,13,4,p.id===localId?'#23453d':'#323936');
     c.fillStyle=p.id===localId?'#c4f3df':'#fff0de';
-    c.fillText(p.name,Math.round(p.x),Math.round(p.y-34));
-    if(p.status) fill(c,Math.round(p.x+w/2-1),Math.round(p.y-39),4,4,presence[p.status]);
+    c.fillText(p.name,0,-34);
+    if(p.status) fill(c,Math.round(w/2-1),-39,4,4,presence[p.status]);
     if(Number.isFinite(p.energy)){
-      fill(c,Math.round(p.x-10),Math.round(p.y-28),20,2,'#392b27');
-      fill(c,Math.round(p.x-10),Math.round(p.y-28),Math.ceil(p.energy/5),2,p.energy<=sleepyEnergy?'#f8bf77':'#97e4ab');
+      fill(c,-10,-28,20,2,'#392b27');
+      fill(c,-10,-28,Math.ceil(p.energy/5),2,p.energy<=sleepyEnergy?'#f8bf77':'#97e4ab');
     }
     if(p.working){
-      const bx=Math.round(p.x+8), by=Math.round(p.y-25);
+      const bx=8, by=-25;
       fill(c,bx,by,20,17,'#fff2d4');
       fill(c,bx,by+11,3,5,'#fff2d4');
       laptop(c,bx+10,by+8);
@@ -375,13 +384,13 @@ export function paint(canvas, players, localId, now, zoom=1, {meetingLocked=fals
     if(p.energy<=sleepyEnergy&&effect!=='☕'){
       const lift=Math.floor(now/220)%4;
       c.font='bold 9px monospace';c.fillStyle='#fff2d4';
-      c.fillText('z'+(lift>1?'z':''),p.x-13,p.y-22-lift);
+      c.fillText('z'+(lift>1?'z':''),-13,-22-lift);
     }
     if(effect&&effect!=='…'&&effect!=='☕'){
-      fill(c,Math.round(p.x+7),Math.round(p.y-26),17,15,'#fff1d9');
-      c.font='11px sans-serif';c.fillStyle='#26332f';c.fillText(effect,p.x+15,p.y-18);
+      fill(c,7,-26,17,15,'#fff1d9');
+      c.font='11px sans-serif';c.fillStyle='#26332f';c.fillText(effect,15,-18);
     }
+    c.restore();
   }
-  c.restore();
-  return {width,height,project,unproject};
+  return {width,height,scale,avatarAnchor};
 }

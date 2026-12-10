@@ -125,8 +125,8 @@ function positionAvatarMenu(){
     closeAvatarMenu();
     return;
   }
-  const {width,height,project}=frameView;
-  const [anchorX,anchorY]=project(sprite.x,sprite.y-46);
+  const {width,height,avatarAnchor}=frameView;
+  const [anchorX,anchorY]=avatarAnchor(sprite.x,sprite.y,46);
   const panel=$('avatar-actions');
   const left=Math.max(8,Math.min(width-panel.offsetWidth-8,anchorX-panel.offsetWidth/2));
   const top=Math.max(8,Math.min(height-panel.offsetHeight-8,anchorY-panel.offsetHeight));
@@ -140,8 +140,8 @@ function closeAvatarMenu(){
 
 function direction(){
   return {
-    dx:Number(held.has('d'))-Number(held.has('a')),
-    dy:Number(held.has('s'))-Number(held.has('w')),
+    dx:Number(held.has('s'))-Number(held.has('w')),
+    dy:Number(held.has('a'))-Number(held.has('d')),
   };
 }
 function sendDirection(){
@@ -181,8 +181,8 @@ function placeBubbles(now,cameraTops) {
       bubbles.delete(id);
       continue;
     }
-    const {width,height,project}=frameView;
-    const [anchorX,nameTop]=project(sprite.x,sprite.y-41);
+    const {width,height,avatarAnchor}=frameView;
+    const [anchorX,nameTop]=avatarAnchor(sprite.x,sprite.y,41);
     const anchorY=cameraTops.get(id)??nameTop;
     const w=element.offsetWidth, h=element.offsetHeight;
     const left=Math.round(Math.max(8,Math.min(width-w-8,anchorX-w/2)));
@@ -428,11 +428,13 @@ chatToggle.addEventListener('click',()=>showChat(composer.hidden));
 $('chat-close').addEventListener('click',()=>showChat(false));
 map.addEventListener('click',event=>{
   if(!online||!player||!frameView) return;
-  const [worldX,worldY]=frameView.unproject(event.offsetX,event.offsetY);
+  const {scale,avatarAnchor}=frameView;
   const target=nearbyPlayers(player,players).find(person=>{
     const sprite=sprites.get(person.id);
-    return sprite&&Math.abs(worldX-sprite.x)<15
-      && Math.abs(worldY-(sprite.y-16))<24;
+    if(!sprite) return false;
+    const [left,top]=avatarAnchor(sprite.x,sprite.y,16);
+    return Math.abs(event.offsetX-left)<15*scale
+      && Math.abs(event.offsetY-top)<24*scale;
   });
   if(!target){closeAvatarMenu();return;}
   avatarTarget=target;
