@@ -1,9 +1,19 @@
 import { colors, doors, move, nearbyPlayers, nearPlayer, nearSpot, roomName, spawn, speed } from './office.js';
-import { paint } from './art.js';
+import { createOfficeRenderer, paint } from './art.js';
 import { setupMeeting } from './meeting.js';
 
 const $=id=>document.getElementById(id);
 const join=$('join'), map=$('map'), connection=$('connection'), chatText=$('chat-text');
+const officeRenderer=createOfficeRenderer(map);
+const cameraToggle=$('camera-view');
+if(officeRenderer){
+  cameraToggle.hidden=false;
+  cameraToggle.addEventListener('click',()=>{
+    const overhead=cameraToggle.getAttribute('aria-pressed')==='false';
+    officeRenderer.setOverhead(overhead);
+    cameraToggle.setAttribute('aria-pressed',String(overhead));
+  });
+}
 const interact=$('interact'), wave=$('wave'), status=$('status'), board=$('board'), scope=$('scope');
 const composer=$('chat-form'), chatToggle=$('chat-toggle'), leave=$('leave');
 const hud=$('hud'), menu=$('menu'), bubbleLayer=$('bubbles');
@@ -261,7 +271,9 @@ function frame(now){
     const fraction=Math.abs(doorMotion[index]);
     doorAngles[index]=Math.sign(doorMotion[index])*fraction*fraction*(3-2*fraction);
   }
-  frameView=paint(map,drawn,player?.id||preview.id,now,zoom,{meetingLocked:Boolean(meetingRoom.lockOwner),bathroomLocked,doorAngles});
+  const localId=player?.id||preview.id;
+  const scene={meetingLocked:Boolean(meetingRoom.lockOwner),bathroomLocked,doorAngles};
+  frameView=officeRenderer?.render(drawn,localId,now,zoom,scene)??paint(map,drawn,localId,now,zoom,scene);
   if(frameView){
     const cameraTops=meeting.placeCameras(frameView,sprites);
     if(bubbles.size) placeBubbles(now,cameraTops);

@@ -388,3 +388,453 @@ export function paint(canvas, players, localId, now, zoom=1, {meetingLocked=fals
   c.restore();
   return {width,height,scale,avatarAnchor};
 }
+
+// World coordinates use x and y for the floor plan and z for height above it.
+const rgbCache = new Map();
+function rgb(hex) {
+  if (!rgbCache.has(hex)) {
+    const value = Number.parseInt(hex.slice(1), 16);
+    rgbCache.set(hex, [(value >> 16) / 255, (value >> 8 & 255) / 255, (value & 255) / 255]);
+  }
+  return rgbCache.get(hex);
+}
+
+class Mesh {
+  vertices = [];
+
+  triangle(a, b, c, color) {
+    const u = b.map((value, i) => value - a[i]);
+    const v = c.map((value, i) => value - a[i]);
+    const nx = u[1]*v[2]-u[2]*v[1], ny = u[2]*v[0]-u[0]*v[2], nz = u[0]*v[1]-u[1]*v[0];
+    const length = Math.hypot(nx, ny, nz) || 1;
+    const light = 0.67 + 0.33*Math.max(0, (-0.38*nx-0.42*ny+0.82*nz)/length);
+    const shade = rgb(color).map(value => value*light);
+    for (const point of [a, b, c]) this.vertices.push(...point, ...shade);
+  }
+
+  box(x, y, z, w, d, h, color, angle = 0) {
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const point = (u, v, top) => [x+u*w*cos-v*d*sin, y+u*w*sin+v*d*cos, z+top*h];
+    const corners = [point(-.5,-.5,0),point(.5,-.5,0),point(.5,.5,0),point(-.5,.5,0),
+      point(-.5,-.5,1),point(.5,-.5,1),point(.5,.5,1),point(-.5,.5,1)];
+    for (const [a,b,c,e] of [[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7],[3,2,1,0]]) {
+      this.triangle(corners[a],corners[b],corners[c],color);
+      this.triangle(corners[a],corners[c],corners[e],color);
+    }
+  }
+
+  round(x,y,z,rx,ry,h,color,profile=[[0,1],[1,1]],sides=12) {
+    const point=(ring,step)=>{
+      const angle=step*2*Math.PI/sides;
+      const [height,radius]=ring;
+      return [x+Math.cos(angle)*radius*rx,y+Math.sin(angle)*radius*ry,z+height*h];
+    };
+    for(let step=0;step<sides;step++){
+      for(let row=1;row<profile.length;row++){
+        const a=point(profile[row-1],step), b=point(profile[row-1],step+1);
+        const c=point(profile[row],step+1), d=point(profile[row],step);
+        this.triangle(a,b,c,color);
+        this.triangle(a,c,d,color);
+      }
+      const top=profile.at(-1);
+      this.triangle([x,y,z+h*top[0]],point(top,step),point(top,step+1),color);
+    }
+  }
+}
+
+const rounded = [[0,.3],[.18,.82],[.49,1],[.82,.81],[1,.25]];
+const bevel = [[0,.82],[.22,1],[.8,1],[1,.86]];
+const floorColors = {
+  one:['#bd936b','#c8a27a','#bb936e','#c29a71'],
+  two:['#b59777','#bfa080','#bea383','#ad8f71'],
+  hall:['#ae9176','#b49a81','#a88b6f','#b1987c'],
+  hangout:['#b48f73','#bd9b7e','#bc926f','#c49c80'],
+  meeting:['#b99a7a','#b89a81','#be9f80','#c4a387'],
+  kitchen:['#9f9c8d','#b6afa2','#a9a697','#b2ada0'],
+  toilet:['#9daba4','#a9b6af','#9daca7','#b1bbb3'],
+  entry:['#8e8a83','#a29a8e','#949189','#a39d90'],
+};
+const circle = [0, Math.PI/2, Math.PI, Math.PI*1.5];
+
+function makeFloor(mesh) {
+  mesh.box(288,337,-15,448,606,14,'#605044');
+  const orderedRooms=[rooms.at(-1),...rooms.slice(0,-1)];
+  for(const room of orderedRooms){
+    const {x,y,w,h,id}=room;
+    const tiled=['kitchen','toilet','entry'].includes(id);
+    const seams=tiled?'#726e63':'#8a6b53';
+    const rowDepth=tiled?13:9, plankWidth=tiled?13:43;
+    mesh.box(x+w/2,y+h/2,-12,w,h,12,seams);
+    for(let row=0;row*rowDepth<h;row++){
+      const py=row*rowDepth, depth=Math.min(rowDepth,h-py);
+      for(let col=0,px=tiled?0:-(row*17)%plankWidth;px<w;col++,px+=plankWidth){
+        const start=Math.max(0,px), end=Math.min(w,px+plankWidth);
+        const palette=floorColors[id];
+        const color=palette[(row*7+col*13+(row*col)%7)%palette.length];
+        mesh.box(x+(start+end)/2,y+py+depth/2,0,(end-start)*.99,depth*.95,.25,color);
+      }
+    }
+  }
+
+  for(const [x,y,w,h,color,edge] of [
+    [174,255,124,216,'#777d72','#a29d84'],
+    [395,273,124,220,'#737971','#aaa089'],
+    [151,562,94,75,'#9c7564','#c49d81'],
+  ]){
+    mesh.box(x,y,.3,w,h,1.5,edge);
+    mesh.box(x,y,1.5,w-4,h-4,.6,color);
+    for(let offset=0;offset<h-7;offset+=5){
+      mesh.box(x,y-h/2+4+offset,2.1,w-7,.45,.1,edge);
+    }
+  }
+}
+
+function makeWalls(mesh) {
+  for(const [x,y,w,d,style] of walls){
+    const cx=x+w/2, cy=y+d/2;
+    if(style==='wood'){
+      const height=y<46?25:12;
+      mesh.box(cx,cy,0,w,d,height,'#715647');
+      mesh.box(cx,cy,height,w,d,2.6,'#b59475');
+      mesh.box(cx,cy,0,w+.75,d+.75,1.5,'#4a3c31');
+      continue;
+    }
+    const horizontal=w>d;
+    mesh.box(cx,cy,0,w,d,2.4,'#4e6962');
+    mesh.box(cx,cy,2.4,horizontal?w:1.6,horizontal?1.6:d,10,'#8ab3a7');
+    mesh.box(cx,cy,12.4,w*.93,d*.9,1.9,'#c9e1d2');
+    const span=horizontal?w:d;
+    for(let offset=2;offset<span;offset+=21){
+      mesh.box(horizontal?x+offset:cx,horizontal?cy:y+offset,0,2.4,2.4,14.5,'#57766b');
+    }
+  }
+  for(const [x,y,w,d] of doors){
+    const horizontal=w>d;
+    const cx=x+w/2, cy=y+d/2;
+    mesh.box(cx,cy,0,w,d,1.1,'#b4926b');
+    mesh.box(cx,cy,1,horizontal?w:1.5,horizontal?1.5:d,.3,'#e0bd8f');
+    for(const side of [-1,1]){
+      mesh.box(cx+(horizontal?side*(w/2-1):0),cy+(horizontal?0:side*(d/2-1)),0,
+        horizontal?2:d,horizontal?d:2,14,'#6d5341');
+    }
+  }
+}
+
+const facingAngle = {up:0,right:Math.PI/2,down:Math.PI,left:-Math.PI/2};
+function makeFurniture(mesh) {
+  for(const item of furniture){
+    const {type,x,y,w,h:d,facing,style}=item;
+    const cx=x+w/2, cy=y+d/2;
+    if(type==='desk'||type==='bench'){
+      const bench=type==='bench', height=bench?8:14;
+      for(const lx of [-1,1]) for(const ly of [-1,1]){
+        mesh.box(cx+lx*(w/2-4),cy+ly*(d/2-4),0,2.6,2.6,height,'#584437');
+      }
+      mesh.box(cx,cy,height,w,d,3.7,bench?'#b78960':'#c69665');
+      if(bench){
+        for(const offset of [-5,0,5]) mesh.box(cx+offset,cy,height+3.7,3.8,d-1,.7,'#cda178');
+      }else{
+        mesh.box(cx,cy,height+3.7,9,d-28,.45,'#86634a');
+        for(let row=y+20;row<y+d-18;row+=38)mesh.box(cx,row,height+4.2,4,3,.3,'#483e38');
+      }
+    }else if(type==='chair'){
+      const angle=facingAngle[facing], [dx,dy]=facingVector[facing];
+      const lounge=style==='lounge', fabric=lounge?'#ac7a63':'#53645e';
+      for(const a of circle)mesh.box(cx+4*Math.cos(a),cy+4*Math.sin(a),.5,2,2,5,'#343a36',a);
+      mesh.box(cx,cy,5,w-4,d-3,3,fabric,angle);
+      mesh.box(cx-dx*5.7,cy-dy*5.7,6,12,2.6,7,lounge?'#94634f':'#43534e',angle);
+    }else if(type==='round'||type==='meeting'){
+      const round=type==='round', height=round?11:14;
+      mesh.round(cx,cy,0,round?5:12,4,height,'#665345');
+      mesh.round(cx,cy,height,w/2,d/2,3.4,round?'#e6d4b9':'#c79970',bevel,24);
+      if(round){
+        mesh.round(cx+5,cy-1,height+3.4,2.7,2.7,3,'#73948b',bevel);
+        mesh.box(cx-7,cy+1,height+3.4,5,7,.5,'#bd896c',.18);
+      }
+    }else if(type==='plant'){
+      mesh.round(cx,cy,0,5.6,5.6,8,'#ab826b',[[0,.72],[1,1]]);
+      mesh.round(cx,cy,7.9,4.5,4.5,.6,'#584c3b');
+      for(let i=0;i<5;i++){
+        const angle=i*2.4;
+        mesh.round(cx+Math.cos(angle)*3.5,cy+Math.sin(angle)*3.5,8+i*.9,4.1,3.7,6,
+          i%2?'#648e70':'#7a9f75',rounded,7);
+      }
+    }else if(type==='board'){
+      mesh.box(cx,cy,4,w,2.8,22,'#52665d');
+      mesh.box(cx,cy+1.4,6,w-3,1,18,'#e8e6d6');
+      mesh.box(cx,cy+2.1,5,w-4,2.8,1.5,'#87968a');
+      for(let i=0;i<3;i++)mesh.box(x+11+i,cy+2,18-i*3,12-i*3,.3,.6,'#749a8c');
+      mesh.box(x+w-9,cy+2,14,5,.4,5,'#d5aa6e');
+    }else if(type==='counter'||type==='shelf'){
+      mesh.box(cx,cy,0,w,d,14,'#97735a');
+      mesh.box(cx,cy,14,w+1,d+1,2,'#c8b7a1');
+      if(type==='counter'){
+        mesh.box(cx,cy-7,16,10,12,8,'#505954');
+        mesh.box(cx,cy-2,20,6,3,2,'#c2c9bc');
+        mesh.round(cx+1,cy+6,16,2.3,2.3,3,'#e8d9c0');
+      }else{
+        for(let i=0;i<4;i++)mesh.box(x+6+i*5,cy,16,3,8,4+i%2,i%2?'#cfaa78':'#778a79');
+      }
+    }else{
+      mesh.round(cx,cy,0,w*.37,d*.38,type==='sink'?12:9,'#e4e9df',bevel);
+      mesh.round(cx,cy, type==='sink'?12:9,w*.27,d*.27,.7,'#a5b8b0');
+      mesh.box(cx,y+3,type==='sink'?11:5,w-3,5,6,'#d4e0d9');
+    }
+  }
+  for(const spot of spots){
+    if(!spot.laptop) continue;
+    const {x,y}=spot.laptop;
+    const [dx,dy]=facingVector[spot.facing];
+    const angle=facingAngle[spot.facing], z=spot.id.startsWith('meeting')?17.4:17.8;
+    mesh.box(x,y,z,10,7.5,1,'#cdd9d8',angle);
+    mesh.box(x,y,z+1,7,4,.25,'#596b72',angle);
+    mesh.box(x+dx*3.1,y+dy*3.1,z+.8,10,1,5.4,'#aebdbd',angle);
+    mesh.box(x+dx*2.5,y+dy*2.5,z+1.6,8,.48,3.8,'#618f9a',angle);
+  }
+}
+
+function makeDoors(mesh, angles, meetingLocked, bathroomLocked) {
+  for(const [index,[x,y,w,d]] of doors.entries()){
+    const horizontal=w>d, double=index===0;
+    const locked=index===3&&meetingLocked||index===4&&bathroomLocked;
+    const length=((horizontal?w:d)-4)/(double?2:1);
+    const swing=(horizontal?1:-1)*(angles[index]||0)*Math.PI*.48;
+    for(const opposite of double?[false,true]:[false]){
+      const angle=(horizontal?0:Math.PI/2)+(opposite?Math.PI-swing:swing);
+      const hingeX=x+(horizontal?(opposite?w-2:2):w/2);
+      const hingeY=y+(horizontal?d/2:2);
+      const along=offset=>[hingeX+offset*Math.cos(angle),hingeY+offset*Math.sin(angle)];
+      mesh.box(...along(length/2),1,length,2.2,13,locked?'#884e49':'#926c50',angle);
+      mesh.box(...along(length/2),5,length*.61,2.35,6,locked?'#b97e72':'#94b5a7',angle);
+      mesh.box(...along(length-3),8,1.8,3.7,1.3,'#e0be77',angle);
+    }
+  }
+}
+
+function makePlayer(mesh, p, now, highlight, effect) {
+  const angle=facingAngle[p.dir]??Math.PI;
+  const sin=Math.sin(angle), cos=Math.cos(angle);
+  const local=(x,y)=>[p.x+x*cos-y*sin,p.y+x*sin+y*cos];
+  const arm=(x,y,z,color)=>mesh.round(...local(x,y),z,1.8,1.8,6,color,rounded,7);
+  const legColor='#46525a', skin='#d5a17f';
+  const seated=Boolean(p.seat);
+  const walk=p.moving&&!seated?Math.sin(now/82):0;
+  const lift=seated?5:0;
+  const torso=lift+(seated?4:8)+Math.abs(walk)*1.3;
+  if(highlight&&!seated)mesh.round(p.x,p.y,.31,11,8,.35,highlight,undefined,18);
+  for(const side of [-1,1]){
+    const stride=side*walk*2.6;
+    mesh.box(...local(side*2.35,seated?-3.8:stride),lift+(seated?0:Math.max(0,stride)*.6),
+      3.1,seated?5.8:3.3,seated?3:8,legColor,angle);
+    mesh.box(...local(side*2.35,(seated?-6.1:stride)-.5),lift+(seated?-1:Math.max(0,stride)*.6),
+      3.25,4.6,2,'#27332f',angle);
+  }
+  mesh.round(p.x,p.y,torso,5.7,4.1,8.3,p.color,bevel,10);
+  const head=torso+7.6;
+  mesh.round(...local(0,.15),head,4.8,4.25,8.4,skin,rounded,10);
+  mesh.round(...local(0,.65),head+4.8,4.85,4.45,4,'#41332f',[[0,.97],[.48,1],[.9,.7],[1,.34]],10);
+  for(const side of [-1,1]){
+    mesh.round(...local(side*3.2,-3.25),head+3.8,.5,.5,1,'#46322d',rounded,5);
+    const typing=p.working?Math.sin(now/61+side)*.8:0;
+    arm(side*5.25,seated?-1.7+typing:-side*walk*2.4,torso+1.2,p.color);
+    if(p.working)mesh.round(...local(side*4.6,-4.5+typing),torso+2.5,1.45,1.4,2.1,skin,rounded,7);
+  }
+  if(effect==='☕'){
+    const sip=(Math.sin(now/225)+1)/2;
+    mesh.round(...local(4.4,-4.2),torso+3+sip*8,2.15,2.15,3.8,'#f1dcc1',bevel);
+  }
+  if(effect==='👋'){
+    const wave=Math.sin(now/70)*2.6;
+    arm(6+wave,-.2,torso+7.2,skin);
+  }
+}
+
+function createProgram(gl) {
+  const sources=[
+    [gl.VERTEX_SHADER,`
+      attribute vec3 point;
+      attribute vec3 color;
+      uniform vec2 viewport;
+      uniform vec2 origin;
+      uniform vec2 tilt;
+      uniform float scale;
+      varying vec3 shade;
+      void main() {
+        vec2 screen = origin + scale * vec2(point.x, tilt.x * point.y - tilt.y * point.z);
+        float distance = -(tilt.y * point.y + tilt.x * point.z) / 2048.0;
+        gl_Position = vec4(2.0 * screen.x / viewport.x - 1.0, 1.0 - 2.0 * screen.y / viewport.y, distance, 1.0);
+        shade = color;
+      }`],
+    [gl.FRAGMENT_SHADER,`
+      precision mediump float;
+      varying vec3 shade;
+      void main() { gl_FragColor = vec4(shade, 1.0); }`],
+  ];
+  const program=gl.createProgram();
+  for(const [type,source] of sources){
+    const shader=gl.createShader(type);
+    gl.shaderSource(shader,source);
+    gl.compileShader(shader);
+    if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(program,shader);
+    gl.deleteShader(shader);
+  }
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+  return program;
+}
+
+export function createOfficeRenderer(overlay) {
+  const canvas=document.createElement('canvas');
+  canvas.className='office-3d';
+  canvas.setAttribute('aria-hidden','true');
+  const gl=canvas.getContext('webgl',{alpha:true,antialias:true,depth:true});
+  if(!gl) return null;
+
+  const world=new Mesh();
+  makeFloor(world);
+  makeWalls(world);
+  makeFurniture(world);
+  const glData=new Float32Array(world.vertices);
+  const visible=overlay.getContext('2d');
+  let resources, lost=false, camera=.39, targetCamera=camera, lastDraw;
+  const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  function initialize(){
+    const program=createProgram(gl);
+    gl.useProgram(program);
+    gl.enable(gl.DEPTH_TEST);
+    gl.clearColor(0,0,0,0);
+    const floorBuffer=gl.createBuffer(), activeBuffer=gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER,floorBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER,glData,gl.STATIC_DRAW);
+    const point=gl.getAttribLocation(program,'point'), color=gl.getAttribLocation(program,'color');
+    gl.enableVertexAttribArray(point);
+    gl.enableVertexAttribArray(color);
+    const uniforms=Object.fromEntries(['viewport','origin','tilt','scale']
+      .map(name=>[name,gl.getUniformLocation(program,name)]));
+    resources={floorBuffer,activeBuffer,point,color,uniforms};
+  }
+  try {initialize();} catch {return null;}
+  canvas.addEventListener('webglcontextlost',event=>{
+    event.preventDefault();
+    lost=true;
+    canvas.hidden=true;
+  });
+  canvas.addEventListener('webglcontextrestored',()=>{
+    try{
+      initialize();
+      lost=false;
+      canvas.hidden=false;
+    }catch{
+      lost=true;
+    }
+  });
+  overlay.before(canvas);
+
+  const active=new Mesh();
+  function render(players,localId,now,zoom,{meetingLocked,bathroomLocked,doorAngles}){
+    if(lost) return null;
+    const {clientWidth:width,clientHeight:height}=overlay;
+    if(!width||!height) return null;
+    const density=Math.min(2,window.devicePixelRatio||1);
+    const w=Math.round(width*density), h=Math.round(height*density);
+    for(const surface of [canvas,overlay]){
+      if(surface.width!==w||surface.height!==h){
+        surface.width=w;
+        surface.height=h;
+      }
+    }
+    const elapsed=lastDraw===undefined?0:Math.min(.1,(now-lastDraw)/1000);
+    lastDraw=now;
+    camera=reducedMotion.matches?targetCamera:camera+(targetCamera-camera)*Math.min(1,elapsed*9);
+    const cos=Math.cos(camera), sin=Math.sin(camera);
+    const top=10*cos-26*sin, bottom=698*cos;
+    const scale=Math.min(width/496,height/(bottom-top))*zoom;
+    const focus=players.find(player=>player.id===localId);
+    const center=(point,span,lo,hi)=>{
+      const half=span/scale/2;
+      return zoom===1||half*2>=hi-lo?(lo+hi)/2:Math.max(lo+half,Math.min(hi-half,point));
+    };
+    const x=width/2-center(focus?.x??288,width,40,536)*scale;
+    const y=height/2-center((focus?.y??354)*cos,height,top,bottom)*scale;
+    const project=(px,py,z=0)=>[x+px*scale,y+(py*cos-z*sin)*scale];
+    const avatarAnchor=(px,py,lift=0)=>{
+      const [left,foot]=project(px,py,14);
+      return [left,foot-lift*scale*.48];
+    };
+
+    gl.viewport(0,0,w,h);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    const {floorBuffer,activeBuffer,point,color,uniforms}=resources;
+    gl.uniform2f(uniforms.viewport,width,height);
+    gl.uniform2f(uniforms.origin,x,y);
+    gl.uniform2f(uniforms.tilt,cos,sin);
+    gl.uniform1f(uniforms.scale,scale);
+    function draw(buffer,count){
+      gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+      gl.vertexAttribPointer(point,3,gl.FLOAT,false,24,0);
+      gl.vertexAttribPointer(color,3,gl.FLOAT,false,24,12);
+      gl.drawArrays(gl.TRIANGLES,0,count);
+    }
+    draw(floorBuffer,glData.length/6);
+
+    active.vertices.length=0;
+    makeDoors(active,doorAngles,meetingLocked,bathroomLocked);
+    const target=focus&&nearPlayer(focus,players);
+    const clock=Date.now();
+    for(const p of players){
+      const effect=p.effect?.until>clock?p.effect.text:null;
+      makePlayer(active,p,reducedMotion.matches?0:now,p.id===localId?'#8bcda6':p.id===target?.id?'#e9c687':null,effect);
+    }
+    const vertices=new Float32Array(active.vertices);
+    gl.bindBuffer(gl.ARRAY_BUFFER,activeBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.DYNAMIC_DRAW);
+    draw(activeBuffer,vertices.length/6);
+
+    const c=visible;
+    c.setTransform(density,0,0,density,0,0);
+    c.clearRect(0,0,width,height);
+    const place=(cx,cy)=>{
+      c.save();
+      c.translate(cx,cy);
+      c.scale(scale,scale);
+    };
+    for(const room of rooms){
+      place(...project(...room.label));
+      roomSign(c,room);
+      c.restore();
+    }
+    for(const [locked,index,label] of [[meetingLocked,3,'LOCKED'],[bathroomLocked,4,'IN USE']]){
+      if(!locked) continue;
+      const [dx,dy,dw,dh]=doors[index];
+      place(...project(dx+dw/2,dy+dh/2,17));
+      c.font='bold 8px system-ui';c.textAlign='center';c.textBaseline='middle';
+      panel(c,-24,-6,48,12,4,'#59403b');
+      c.fillStyle='#ffe5db';c.fillText(label,0,0);
+      c.restore();
+    }
+    for(const p of [...players].sort((a,b)=>a.y-b.y)){
+      place(...avatarAnchor(p.x,p.y,34));
+      c.font='600 10px system-ui';c.textAlign='center';c.textBaseline='middle';
+      const tagWidth=c.measureText(p.name).width+12;
+      panel(c,-tagWidth/2,-6,tagWidth,12,4,p.id===localId?'#23453d':'#323936');
+      c.fillStyle=p.id===localId?'#c4f3df':'#fff0de';c.fillText(p.name,0,0);
+      if(p.status)ellipse(c,tagWidth/2-3,-5,4,4,presence[p.status]);
+      if(Number.isFinite(p.energy)){
+        fill(c,-10,6,20,2,'#372c28');
+        fill(c,-10,6,p.energy/5,2,p.energy<=sleepyEnergy?'#f1bd7e':'#97e4ab');
+      }
+      const effect=p.effect?.until>clock?p.effect.text:null;
+      const status=p.working?'⌨':effect!=='☕'&&p.energy<=sleepyEnergy?'zZ':effect;
+      if(status&&status!=='…'&&status!=='☕'){
+        panel(c,8,10,17,13,4,'#fff0da');
+        c.font='10px system-ui';c.fillStyle='#22372c';c.fillText(status,16.5,16.5);
+      }
+      c.restore();
+    }
+    return {width,height,scale,avatarAnchor};
+  }
+
+  return {render, setOverhead(value){targetCamera=value?0:.39;}};
+}
