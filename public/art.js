@@ -530,7 +530,8 @@ function makeFurniture(mesh) {
       for(const lx of [-1,1]) for(const ly of [-1,1]){
         mesh.box(cx+lx*(w/2-4),cy+ly*(d/2-4),0,2.6,2.6,height,'#584437');
       }
-      mesh.box(cx,cy,height,w,d,3.7,bench?'#b78960':'#c69665');
+      mesh.box(cx,cy,height,w,d,2.8,bench?'#8c664a':'#a47954');
+      mesh.box(cx,cy,height+2.8,w+.4,d+.4,.9,bench?'#bd936e':'#d6ab7e');
       if(bench){
         for(const offset of [-5,0,5]) mesh.box(cx+offset,cy,height+3.7,3.8,d-1,.7,'#cda178');
       }else{
@@ -697,7 +698,8 @@ export function createOfficeRenderer(overlay) {
   makeFurniture(world);
   const glData=new Float32Array(world.vertices);
   const visible=overlay.getContext('2d');
-  let resources, lost=false, camera=.39, targetCamera=camera, lastDraw;
+  const defaultTilt=.68;
+  let resources, lost=false, camera=defaultTilt, targetCamera=camera, lastDraw;
   const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
 
   function initialize(){
@@ -836,5 +838,5 @@ export function createOfficeRenderer(overlay) {
     return {width,height,scale,avatarAnchor};
   }
 
-  return {render, setOverhead(value){targetCamera=value?0:.39;}};
+  return {render, setOverhead(value){targetCamera=value?0:defaultTilt;}};
 }
