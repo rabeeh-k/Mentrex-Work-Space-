@@ -313,32 +313,26 @@ export function paint(canvas, players, localId, now, zoom=1, {meetingLocked=fals
   c.clearRect(0,0,width,height);
   const local=players.find(p=>p.id===localId);
   const target=local&&nearPlayer(local,players);
-  const slant=-0.09, depth=0.9;
-  // Rotate the oblique floor projection clockwise by a quarter turn.
-  const scale=Math.min(width/624,height/544)*zoom;
+  const leftBound=40, rightBound=536, topBound=14, bottomBound=698;
+  const scale=Math.min(width/(rightBound-leftBound),height/(bottomBound-topBound))*zoom;
   const center=(focus,viewport,start,end)=>{
     const half=viewport/(2*scale);
     return half*2>=end-start||zoom===1?(start+end)/2:Math.max(start+half,Math.min(end-half,focus));
   };
-  const x=width/2-center(-(local?.y??350)*depth,width,-632,-8)*scale;
-  const y=height/2-center((local?.x??288)+(local?.y??350)*slant,height,-20,524)*scale;
-  const project=(worldX,worldY)=>[x-worldY*depth*scale,y+(worldX+worldY*slant)*scale];
-  const avatarAnchor=(worldX,worldY,lift=0)=>{
-    const [left,top]=project(worldX,worldY);
-    return [left,top-lift*scale];
-  };
+  const x=width/2-center(local?.x??288,width,leftBound,rightBound)*scale;
+  const y=height/2-center(local?.y??356,height,topBound,bottomBound)*scale;
+  const avatarAnchor=(worldX,worldY,lift=0)=>[x+worldX*scale,y+(worldY-lift)*scale];
+
   c.save();
-  c.transform(0,scale,-depth*scale,slant*scale,x,y);
+  c.transform(scale,0,0,scale,x,y);
   c.drawImage(floor,0,0);
   for(const index of doors.keys()){
     swingingDoor(c,index,doorAngles[index]||0,index===3&&meetingLocked||index===4&&bathroomLocked);
   }
-  c.restore();
 
   const atWorld=(worldX,worldY)=>{
     c.save();
-    c.translate(...project(worldX,worldY));
-    c.scale(scale,scale);
+    c.translate(worldX,worldY);
   };
   for(const room of rooms){
     atWorld(...room.label);
@@ -354,8 +348,7 @@ export function paint(canvas, players, localId, now, zoom=1, {meetingLocked=fals
     c.fillStyle='#ffe5db';c.fillText(label,0,13);
     c.restore();
   }
-  const screenFacing={up:'right',right:'down',down:'left',left:'up'};
-  for(const p of [...players].sort((a,b)=>(a.x-b.x)+(a.y-b.y)*slant)){
+  for(const p of [...players].sort((a,b)=>a.y-b.y)){
     atWorld(p.x,p.y);
     if(p.id===localId&&!p.seat){
       ellipse(c,-11,-6,22,12,'#253d39');
@@ -363,7 +356,7 @@ export function paint(canvas, players, localId, now, zoom=1, {meetingLocked=fals
     }
     if(p.id===target?.id) ellipse(c,-9,-4,18,8,'#f6db96');
     const effect=p.effect&&p.effect.until>Date.now()?p.effect.text:null;
-    avatar(c,0,0,p.color,{...p,dir:screenFacing[p.dir]??'left',now,drinking:effect==='☕'});
+    avatar(c,0,0,p.color,{...p,now,drinking:effect==='☕'});
     c.textAlign='center';c.textBaseline='middle';c.font='600 10px system-ui, sans-serif';
     const w=Math.ceil(c.measureText(p.name).width)+12;
     panel(c,-w/2,-41,w,13,4,p.id===localId?'#23453d':'#323936');
@@ -392,5 +385,6 @@ export function paint(canvas, players, localId, now, zoom=1, {meetingLocked=fals
     }
     c.restore();
   }
+  c.restore();
   return {width,height,scale,avatarAnchor};
 }

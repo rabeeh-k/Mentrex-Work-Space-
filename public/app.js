@@ -140,8 +140,8 @@ function closeAvatarMenu(){
 
 function direction(){
   return {
-    dx:Number(held.has('s'))-Number(held.has('w')),
-    dy:Number(held.has('a'))-Number(held.has('d')),
+    dx:Number(held.has('d'))-Number(held.has('a')),
+    dy:Number(held.has('s'))-Number(held.has('w')),
   };
 }
 function sendDirection(){
