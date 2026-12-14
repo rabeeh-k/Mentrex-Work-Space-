@@ -1,6 +1,37 @@
 # Mentrex Virtual Office
 
-A browser-based pixel-art workplace with real-time movement, presence, nearby, direct, and room chat, desks, and shared whiteboards.
+A multiplayer 3D office with a Blender environment, real-time movement, chat, desks, shared whiteboards and WebRTC calls.
+
+## Explore the office
+
+The camera follows your character when you join. Press **C** for first person and **V** for the floor plan. Drag to look around and move with WASD, arrow keys or touch controls. Hold **Shift** to run. The office menu offers top-down and zoom controls in the floor plan. New desktop players with a fine pointer and at least 960 CSS pixels of width start on **Ultra**. Other devices start on **High**. The browser remembers the selected quality. Both modes use room reflections, surface normals and roughness from Blender on supported GPUs. **Ultra** adds screen-space contact shading and supersamples up to 3840 × 2160 pixels on a Full HD display. Open `/?quality=ultra` to preview it without overwriting your saved default. **Balanced** lowers the pixel budget for slower devices.
+
+Choose **Customize avatar** before joining or from the office menu. Select a character, drag to rotate the preview, and choose **Face** to zoom. Customize the clothing colors and pattern, shoes, skin tone, hair color, glasses and build. Eli has fixed glasses. The editor stores these choices in this browser and shares them with connected players.
+
+Press **E** near a desk or the coffee machine in either walking view for a close view of the activity. Press **F** near someone to wave. Movement interrupts a coffee break.
+
+Open [Mentrex.blend](blender/Mentrex.blend) in Blender 5.1. Play **Mentrex | A working day** from frame 1 for a 16-second sequence at 24 fps. Camera cuts show [work](blender/Working.png), [typing](blender/Typing.png), [pickup](blender/Brew.png), [coffee](blender/Coffee.png), [a greeting](blender/Wave.png) and walking. In **Mentrex | Interior**, use the timeline to switch cameras. Frames [1](blender/East.png), [2](blender/West.png), [3](blender/Cafe.png), [4](blender/Meeting.png) and [5](blender/Washroom.png) show the east studio, west studio, café, meeting room and washroom. Select **Mentrex | Studio** for the [open-roof overview](blender/Overview.png). The scenes share furniture collections.
+
+The browser loads an exported snapshot. To refresh it after editing, save the file and run the following from the repository root with Blender on your PATH.
+
+```sh
+blender --background blender/Mentrex.blend --python-exit-code 1 --python blender/export_web.py --python blender/export_motion.py -- --bake
+blender --background blender/Mentrex.blend --python-exit-code 1 --python blender/export_probes.py
+blender --background blender/Mentrex.blend --python-exit-code 1 --python blender/export_detail.py
+```
+
+This writes `office.mesh.gz`, `doors.mesh.gz`, `environment.jpg`, `worker.mesh.gz` and the character texture into `public/`. The office exporter adds the entrance backdrop for the follow camera in memory. The `--bake` option traces short-range occlusion for furniture and fittings. The second command renders four Cycles panoramas for reflections on glass, metal, wood and floors. The third packs surface normals and roughness for oak, walnut, leather and parquet into `public/detail`. For a door-only change, run the office exporter alone with `-- --doors-only`. The six movable leaves are exported in their closed pose with fixed glass partitions in a separate range. Keep the pivot coordinates in `doorLeaves` and the exporter's panel centres aligned when changing the openings. The character exporter samples walk and run actions from Blender and generates activity clips with the pose functions in `blender/export_motion.py`. Timeline-only edits to the activity shots do not change those functions. Reload the site or rebuild an existing production copy. Update `public/office.js` separately when moving solid furniture, chairs, doors or interaction points. The conversion uses 30 map units per metre and maps Blender X and Y to (288 + 30X, 337 − 30Y). Keep the numbered collections and the material names for the exporter. The browser uses vertex colours, scanned diffuse textures and a shadow map. Blender retains the full materials, lights and scanned plant detail.
+
+The office uses [Poly Haven's CC0 assets](https://polyhaven.com/license), including [Oak Veneer 01](https://polyhaven.com/a/oak_veneer_01), [Wood Table 001](https://polyhaven.com/a/wood_table_001), [Brown Leather](https://polyhaven.com/a/brown_leather), [Rectangular Parquet](https://polyhaven.com/a/rectangular_parquet) and [Potted Plant 02](https://polyhaven.com/a/potted_plant_02). Textures are packed into the Blender file and the web materials are served locally.
+
+Additional CC0 models include the [rigged character](https://grab3d.com/models/characters/man-in-t-shirt/), [coffee machine](https://grab3d.com/models/food/coffee-machine/) and [toilet](https://grab3d.com/models/furniture/toilet/) from Grab3D and [Book Encyclopedia Set 01](https://polyhaven.com/a/book_encyclopedia_set_01) from Poly Haven. The Blender scene adds the cup, finger controls, modified skin weights and staged activities. The website uses a smaller character mesh, dual-quaternion skinning and a reflection pass for the washroom mirror.
+
+The web character editor also uses the rigged CC0 [knit sweater](https://grab3d.com/models/characters/woman-in-sweater/), [business suit](https://grab3d.com/models/characters/business-woman/) and [teacher](https://grab3d.com/models/characters/teacher/) models from Grab3D. Web assets are included in `public/avatars`. To regenerate them, save the rigged GLBs as `woman-in-sweater.glb`, `business-woman.glb` and `teacher.glb` in one folder and supply its path to the cast exporter. Use background Blender for the import. After changing furniture, regenerate the contact lighting in a Python environment with NumPy, SciPy and embreex installed.
+
+```sh
+blender --background blender/Mentrex.blend --python-exit-code 1 --python blender/export_cast.py -- path/to/models
+python blender/bake_light.py
+```
 
 ## Start the office
 
@@ -59,7 +90,8 @@ Press **E** near a laptop chair to start working. Working uses energy and trigge
 ## Layout and implementation
 
 - `public/office.js` contains the shared floor plan, obstacles, doorways, and interaction points.
-- `public/art.js` draws original Canvas pixel art. No external art is bundled.
+- `public/art.js` renders the exported office in WebGL, animates avatars and doors, and retains the original procedural WebGL and Canvas fallbacks.
+- `public/motion.js` loads the character, blends activities and applies appearance choices.
 - `public/app.js` handles movement prediction, remote interpolation, camera, and controls.
 - `server.js` owns movement, presence, seating, and chat audiences. Transport currently uses JSON requests and Server-Sent Events. Meeting-room calls use WebRTC with scoped signaling over the existing transport. Socket.IO is pending.
 
@@ -73,5 +105,5 @@ Run `npm run lint` for JavaScript syntax checks and `npm test` for the map and s
 - [x] Server-level movement, message audiences, reconnect, and concurrent whiteboard edits
 - [x] JavaScript syntax checks and production build
 - [ ] Live two-browser demo, including chair occupancy and availability indicators
-- [ ] Visual comparison against the original floor plan and office photos
+- [x] Visual comparison against the project floor plan, office photos and walkthroughs
 - [ ] Socket.IO transport
