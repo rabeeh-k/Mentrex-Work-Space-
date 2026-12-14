@@ -1,5 +1,5 @@
-import { colors, doors, move, nearbyPlayers, nearPlayer, nearSpot, roomName, spawn, speed } from './office.js';
-import { createOfficeRenderer, paint } from './art.js';
+import { appearanceOptions, defaultLook, isTint, colors, complexions, fabrics, doors, approachesDoor, move, nearbyPlayers, nearPlayer, nearSpot, roomName, speed, walkSpeed } from './office.js';
+import { createOfficeRenderer, paint, portraitRenderer } from './art.js';
 import { setupMeeting } from './meeting.js';
 
 const $=id=>document.getElementById(id);
@@ -38,7 +38,19 @@ let meetingRoom={lockOwner:null,occupants:0,members:[]}, huddle=null, invitation
 let bathroomLocked=false;
 const defaultDoorDirections=[-1,1,1,1,1];
 const doorTargets=doors.map(()=>0), doorMotion=doors.map(()=>0), doorAngles=doors.map(()=>0);
-let chosen=colors.includes(savedColor)?savedColor:colors[0], player=null, players=[], token, events, online=false, seq=0, activeBoard, toastTimer;
+const quality=$('quality');
+const requestedQuality=new URLSearchParams(location.search).get('quality');
+const savedQuality=readPreference('quality');
+const qualities=['balanced','high','ultra'];
+if(qualities.includes(requestedQuality))quality.value=requestedQuality;
+else if(qualities.includes(savedQuality))quality.value=savedQuality;
+else if(matchMedia('(min-width: 960px) and (pointer: fine)').matches)quality.value='ultra';
+quality.onchange=()=>{
+  officeRenderer?.setQuality(quality.value);
+  savePreference('quality',quality.value);
+};
+officeRenderer?.setQuality(quality.value);
+let chosen=isTint(savedColor)?savedColor:colors[0], player=null, players=[], token, events, online=false, seq=0, activeBoard, toastTimer;
 
 const elem=(tag,text,style)=>{
   const el=document.createElement(tag);
@@ -148,18 +160,77 @@ function closeAvatarMenu(){
 }
 
 
+const walkToggle=$('walk-view'), perspective=$('perspective');
+let follow=readPreference('perspective')!=='first';
+function updatePerspective(){
+  perspective.textContent=follow?'First person':'Follow';
+  perspective.hidden=!walking;
+  officeRenderer?.setFollow(follow);
+}
+perspective.onclick=()=>{
+  follow=!follow;
+  savePreference('perspective',follow?'follow':'first');
+  updatePerspective();
+  perspective.blur();
+};
+let running=false, walking=false, drag=null, dragged=false, sentAt=0, sentDirection;
+function switchView(value){
+  if(!officeRenderer)return;
+  release();
+  walking=value;
+  drag=null;
+  dragged=false;
+  officeRenderer.setWalking(walking);
+  updatePerspective();
+  map.classList.toggle('walking',walking);
+  walkToggle.textContent=walking?'Floor plan':'Walk inside';
+  walkToggle.setAttribute('aria-pressed',String(walking));
+  cameraToggle.hidden=walking;
+  document.querySelector('.zoom').hidden=walking;
+  menu.open=false;
+  walkToggle.blur();
+  if(walking)toast('Drag to look around · Move with WASD or the arrows');
+}
+map.addEventListener('office-ready',()=>{
+  walkToggle.hidden=false;
+  walkToggle.textContent='Walk inside';
+  if(player&&!walking)switchView(true);
+});
+map.addEventListener('office-lost',()=>{
+  if(walking)switchView(false);
+  walkToggle.hidden=true;
+});
+walkToggle.addEventListener('click',()=>switchView(!walking));
+map.addEventListener('pointerdown',event=>{
+  dragged=false;
+  if(!walking||event.button!==0)return;
+  drag={id:event.pointerId,x:event.clientX,y:event.clientY};
+  map.setPointerCapture(event.pointerId);
+});
+map.addEventListener('pointermove',event=>{
+  if(!drag||event.pointerId!==drag.id)return;
+  const dx=event.clientX-drag.x, dy=event.clientY-drag.y;
+  if(!dragged&&Math.hypot(dx,dy)<3)return;
+  dragged=true;
+  officeRenderer.look(dx,dy);
+  drag.x=event.clientX;
+  drag.y=event.clientY;
+});
+map.addEventListener('lostpointercapture',()=>{drag=null;});
 function direction(){
-  return {
-    dx:Number(held.has('d'))-Number(held.has('a')),
-    dy:Number(held.has('s'))-Number(held.has('w')),
-  };
+  const dx=Number(held.has('d'))-Number(held.has('a'));
+  const dy=Number(held.has('s'))-Number(held.has('w'));
+  return walking?officeRenderer.direction(dx,dy):{dx,dy};
 }
 function sendDirection(){
   if(!online)return;
   const {dx,dy}=direction();
-  action('move',{dx,dy,seq:++seq}).catch(()=>{});
+  sentAt=performance.now();
+  sentDirection={dx,dy};
+  action('move',{dx,dy,walking:!running,seq:++seq}).catch(()=>{});
 }
 function release(){
+  running=false;
   if(!held.size)return;
   held.clear();sendDirection();
 }
@@ -237,37 +308,188 @@ for(const [index,color] of colors.entries()){
     for(const swatch of $('swatches').children) swatch.setAttribute('aria-pressed',String(swatch===button));
   });
 }
-const preview={...spawn,id:'preview',color:colors[0],name:'Start here'};
+const wardrobe=$('wardrobe');
+const savedTone=Number(readPreference('complexion'));
+let complexion=complexions.includes(savedTone)?savedTone:1;
+let denim=isTint(readPreference('denim'))?readPreference('denim'):fabrics[0];
+const look={...defaultLook};
+for(const [key,values] of Object.entries(appearanceOptions)){
+  if(values.includes(readPreference(key)))look[key]=readPreference(key);
+}
+function currentOutfit(){return {color:chosen,denim,complexion,...look};}
+let draft, portrait, faceView=false, renderVersion=0;
+const palettes=[
+  ['shirts','color',colors],['trousers','denim',fabrics],
+  ['tones','complexion',complexions,['#f5c6a2','#e9aa80','#c58a65','#a16a4d','#804b33','#603b2a']],
+  ['footwear','shoes',appearanceOptions.shoes],['hair','hair',appearanceOptions.hair],
+  ['characters','character',appearanceOptions.character,['Noah','Mira','Eli','Zara']],
+  ['patterns','pattern',appearanceOptions.pattern],['eyewear','eyewear',appearanceOptions.eyewear],
+  ['build','fit',appearanceOptions.fit],
+];
+async function showOutfit(){
+  const revision=++renderVersion;
+  const fixedFrames=draft.character==='tweed';
+  $('eyewear').previousElementSibling.textContent=fixedFrames?'Glasses included with Eli':'Glasses';
+  for(const button of $('eyewear').children)button.disabled=fixedFrames;
+  for(const button of wardrobe.querySelectorAll('button[data-key]')){
+    button.setAttribute('aria-pressed',String(String(draft[button.dataset.key])===button.dataset.value));
+  }
+  for(const custom of wardrobe.querySelectorAll('input[type=color]'))custom.value=draft[custom.dataset.key];
+  if(!portrait)return;
+  const pending=setTimeout(()=>{$('outfit-message').textContent='Loading character…';},200);
+  try{
+    await portrait(draft,Number($('turn-avatar').value)*Math.PI/180,faceView);
+    if(revision===renderVersion)$('outfit-message').textContent='';
+  }catch{
+    if(revision===renderVersion)$('outfit-message').textContent='Preview unavailable. Select another character to retry.';
+  }finally{clearTimeout(pending);}
+}
+for(const [id,key,options,labels=options] of palettes){
+  const group=$(id);
+  const caption=group.previousElementSibling.textContent;
+  options.forEach((value,i)=>{
+    const button=elem('button');
+    button.type='button';
+    button.dataset.key=key;
+    button.dataset.value=value;
+    const label=String(labels[i]);
+    if(group.classList.contains('swatches')){
+      if(value==='natural'){
+        button.textContent='↺';
+        button.title='Original color';
+      }else button.style.setProperty('--swatch',label);
+      button.setAttribute('aria-label',caption+' '+(value==='natural'?'original':i+1));
+    }else button.textContent=label[0].toUpperCase()+label.slice(1);
+    button.onclick=()=>{draft[key]=value;showOutfit();};
+    group.append(button);
+  });
+  if(key==='color'||key==='denim'){
+    const custom=elem('input');
+    custom.type='color';
+    custom.dataset.key=key;
+    custom.setAttribute('aria-label','Custom '+caption.toLowerCase()+' color');
+    custom.oninput=()=>{draft[key]=custom.value;showOutfit();};
+    group.append(custom);
+  }
+}
+$('shuffle-outfit').onclick=()=>{
+  for(const [,key,options] of palettes)draft[key]=options[Math.floor(Math.random()*options.length)];
+  showOutfit();
+};
+function tab(details){
+  $('clothing-tab').setAttribute('aria-pressed',String(!details));
+  $('details-tab').setAttribute('aria-pressed',String(details));
+  $('clothing-panel').hidden=details;
+  $('details-panel').hidden=!details;
+}
+$('clothing-tab').onclick=()=>tab(false);
+$('details-tab').onclick=()=>tab(true);
+function setZoom(face){
+  faceView=face;
+  $('portrait-zoom').setAttribute('aria-pressed',String(face));
+  $('portrait-zoom').textContent=face?'Full body':'Face';
+  showOutfit();
+}
+$('portrait-zoom').onclick=()=>setZoom(!faceView);
+const spin=$('turn-avatar'), portraitCanvas=$('portrait');
+spin.oninput=showOutfit;
+let startDrag;
+portraitCanvas.onpointerdown=event=>{
+  startDrag=event.clientX-Number(spin.value);
+  portraitCanvas.setPointerCapture(event.pointerId);
+};
+portraitCanvas.onpointermove=event=>{
+  if(!portraitCanvas.hasPointerCapture(event.pointerId))return;
+  spin.value=((event.clientX-startDrag+540)%360)-180;
+  showOutfit();
+};
+$('customize-live').onclick=$('customize-join').onclick=async()=>{
+  release();
+  menu.open=false;
+  draft=currentOutfit();
+  $('outfit-message').textContent='';
+  spin.value=15;
+  tab(false);
+  wardrobe.showModal();
+  setZoom(false);
+  if(!portrait){
+    $('outfit-message').textContent='Loading preview…';
+    try{
+      portrait=await portraitRenderer(portraitCanvas);
+      await showOutfit();
+    }catch{
+      $('outfit-message').textContent='3D preview unavailable. You can still save your choices.';
+    }
+  }
+};
+$('cancel-outfit').onclick=()=>wardrobe.close();
+$('save-outfit').onclick=async()=>{
+  const outfit={...draft};
+  try{
+    if(player)await action('appearance',outfit);
+    chosen=outfit.color;
+    denim=outfit.denim;
+    complexion=outfit.complexion;
+    for(const key of Object.keys(look))look[key]=outfit[key];
+    for(const [key,value] of Object.entries(outfit))savePreference(key,String(value));
+    Array.from($('swatches').children).forEach((button,i)=>button.setAttribute('aria-pressed',String(colors[i]===chosen)));
+    wardrobe.close();
+  }catch(error){$('outfit-message').textContent=error.message;}
+};
+const preview={x:255,y:306,dir:'down',id:'preview',name:'Start here'};
 let lastFrame=0;
 function frame(now){
   const elapsed=Math.min(0.04,(now-lastFrame)/1000);
   lastFrame=now;
+  const previousLocal=sprites.get(player?.id);
   const drawn=player?players.map(p=>{
     const previous=sprites.get(p.id)||p;
-    const next={...p,x:previous.x+(p.x-previous.x)*0.28,y:previous.y+(p.y-previous.y)*0.28};
+    const predictive=p.id===player.id&&held.size&&!p.seat;
+    const settle=1-Math.exp(-elapsed*(predictive?4:p.moving?13:18));
+    const next={...p,x:previous.x+(p.x-previous.x)*settle,y:previous.y+(p.y-previous.y)*settle};
     if(p.id===player.id){
       const {dx,dy}=direction();
       const magnitude=Math.hypot(dx,dy);
       if(magnitude&&online){
         next.seat=null;
         next.working=false;
-        const stride=speed*elapsed/magnitude;
+        next.walking=!running;
+        const stride=(running?speed:walkSpeed)*elapsed/magnitude;
         Object.assign(next,move(next,dx*stride,dy*stride,Boolean(meetingRoom.lockOwner),bathroomLocked));
         next.moving=next.x!==previous.x||next.y!==previous.y;
-        next.dir=dx?(dx<0?'left':'right'):(dy<0?'up':'down');
+        next.dir=Math.abs(dx)>=Math.abs(dy)?(dx<0?'left':'right'):(dy<0?'up':'down');
+        if(walking&&now-sentAt>70&&sentDirection&&Math.hypot(dx-sentDirection.dx,dy-sentDirection.dy)>.025)sendDirection();
       }
     }
-    if(next.seat){next.x=p.x;next.y=p.y;}
-    if(p.id===player.id&&next.moving&&now-lastFootstep>285){
+    if(next.seat&&Math.hypot(p.x-next.x,p.y-next.y)<.02){next.x=p.x;next.y=p.y;}
+    if(p.id===player.id&&next.moving&&now-lastFootstep>(running?305:485)){
       lastFootstep=now;
       sound('step');
     }
     sprites.set(p.id,next);return next;
-  }):[{...preview,color:chosen}];
-  for(const index of doors.keys()){
-    const delta=doorTargets[index]-doorMotion[index];
-    const opening=Math.abs(doorTargets[index])>Math.abs(doorMotion[index]);
-    doorMotion[index]+=Math.sign(delta)*Math.min(Math.abs(delta),elapsed*(opening?5.4:3.7));
+  }):[{...preview,...currentOutfit()}];
+  const local=drawn.find(p=>p.id===player?.id);
+  for(const [index,door] of doors.entries()){
+    let target=doorTargets[index];
+    const axis=door[2]>door[3]?'y':'x';
+    const locked=index===3&&meetingRoom.lockOwner&&local?.room!=='meeting'||
+      index===4&&bathroomLocked&&local?.room!=='toilet';
+    // Start moving on local input while the shared door event is in flight.
+    if(!target&&!locked&&previousLocal&&local?.moving&&held.size&&approachesDoor(door,previousLocal,local)){
+      target=Math.sign(local[axis]-previousLocal[axis]);
+    }
+    const delta=target-doorMotion[index];
+    const opening=Math.abs(target)>Math.abs(doorMotion[index]);
+    doorMotion[index]+=Math.sign(delta)*Math.min(Math.abs(delta),elapsed*(opening?4.1:2.4));
+    if(target&&local&&!locked){
+      const [x,y,w,h]=door, horizontal=w>h;
+      const along=horizontal?local.x-x:local.y-y;
+      const distance=Math.abs(local[axis]-(horizontal?y+h/2:x+w/2));
+      if(along>=0&&along<=Math.max(w,h)&&distance<23&&target*doorMotion[index]>=0){
+        // Keep a sprint ahead of the near plane even on a delayed frame.
+        doorMotion[index]=target*Math.max(Math.abs(doorMotion[index]),Math.min(1,(23-distance)/18));
+      }
+    }
     const fraction=Math.abs(doorMotion[index]);
     doorAngles[index]=Math.sign(doorMotion[index])*fraction*fraction*(3-2*fraction);
   }
@@ -373,16 +595,18 @@ join.addEventListener('submit',async event=>{
   button.disabled=true;$('join-error').textContent='';
   try{
     const name=$('name').value.trim();
-    connect(await post('/join',{name,color:chosen}));
+    connect(await post('/join',{name,...currentOutfit()}));
     savePreference('name',name);
     savePreference('color',chosen);
     join.hidden=true;
     hud.hidden=false;
+    if(!walkToggle.hidden)switchView(true);
     document.activeElement.blur();
   }catch(error){$('join-error').textContent=error.message;}
   finally{button.disabled=false;}
 });
 function resetOffice(message='') {
+  if(walking)switchView(false);
   events?.close();
   events=null;
   held.clear();
@@ -424,7 +648,7 @@ leave.addEventListener('click',async()=>{
   }
 });
 for(const [id,delta] of [['zoom-out',-0.3],['zoom-in',0.3]]){
-  $(id).addEventListener('click',()=>{zoom=Math.max(1,Math.min(2.2,zoom+delta));});
+  $(id).addEventListener('click',()=>{zoom=Math.max(1,Math.min(4,zoom+delta));});
 }
 function showChat(visible) {
   composer.hidden=!visible;
@@ -439,6 +663,7 @@ function showChat(visible) {
 chatToggle.addEventListener('click',()=>showChat(composer.hidden));
 $('chat-close').addEventListener('click',()=>showChat(false));
 map.addEventListener('click',event=>{
+  if(dragged)return;
   if(!online||!player||!frameView) return;
   const {scale,avatarAnchor}=frameView;
   const target=nearbyPlayers(player,players).find(person=>{
@@ -562,15 +787,19 @@ window.addEventListener('keydown',event=>{
   }
   if(!online||event.metaKey||event.ctrlKey||event.altKey||document.querySelector('dialog[open]')||event.target.matches('input,textarea,select'))return;
   const key=event.key.toLowerCase();
+  if(key==='shift'&&!running){running=true;sendDirection();}
   if(keyMap[key]){
     event.preventDefault();
     if(!held.has(keyMap[key])){held.add(keyMap[key]);sendDirection();}
-  }else if(event.target.matches('button,summary'))return;
+  }else if(!event.repeat&&key==='v'&&!walkToggle.hidden)switchView(!walking);
+  else if(!event.repeat&&key==='c'&&walking)perspective.click();
+  else if(event.target.matches('button,summary'))return;
   else if(!event.repeat&&key==='e')interactWithOffice();
   else if(!event.repeat&&key==='f'&&!wave.disabled)wave.click();
   else if(key==='enter'){event.preventDefault();showChat(true);}
 });
 window.addEventListener('keyup',event=>{
+  if(event.key==='Shift'){running=false;sendDirection();}
   const key=keyMap[event.key.toLowerCase()];
   if(key&&held.delete(key))sendDirection();
 });

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#131313">
   <title>Mentrex Workspace</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2316221f'/%3E%3Cpath d='M6 25V7h4l6 7 6-7h4v18h-5V14l-5 6-5-6v11z' fill='%23b2ddc2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -14,21 +15,68 @@
     <div id="bubbles"></div>
     <p id="chat-announcement" class="visually-hidden" role="status" aria-atomic="true"></p>
 
+    <div class="entry-shade" aria-hidden="true"></div>
     <form id="join" class="join">
-      <p class="join-kicker">Mentrex Workspace</p>
+      <p class="join-kicker"><svg width="31" height="31" viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M2 28V4h5l9 12 9-12h5v24h-6V15l-8 10-8-10v13z"/></svg>Mentrex Workspace</p>
       <h1>Enter the office</h1>
       <label for="name">Display name</label>
       <input id="name" name="name" maxlength="18" placeholder="Your name" autocomplete="nickname" required>
-      <fieldset><legend>Avatar color</legend><div class="swatches" id="swatches"></div></fieldset>
+      <fieldset><legend>Shirt color</legend><div class="swatches" id="swatches"></div></fieldset>
+      <button type="button" id="customize-join">Customize avatar <span aria-hidden="true">↗</span></button>
       <button class="primary" type="submit">Enter workspace</button>
       <p id="join-error" class="error" role="alert"></p>
     </form>
 
+    <dialog id="wardrobe" aria-labelledby="wardrobe-heading">
+      <div class="dialog-head">
+        <h2 id="wardrobe-heading">Your avatar</h2>
+        <button type="button" id="cancel-outfit" aria-label="Cancel changes">×</button>
+      </div>
+      <div class="studio-grid">
+        <div class="studio-preview">
+          <canvas width="640" height="800" id="portrait" aria-label="3D avatar preview"></canvas>
+          <div class="portrait-tools">
+            <input id="turn-avatar" type="range" min="-180" max="180" value="15" aria-label="Rotate avatar">
+            <button id="portrait-zoom" type="button" aria-pressed="false">Face</button>
+          </div>
+        </div>
+        <div class="editor-options">
+          <fieldset><legend>Character</legend><div class="choices" id="characters"></div></fieldset>
+          <div class="editor-tabs" role="group" aria-label="Customize">
+            <button type="button" id="clothing-tab" aria-pressed="true">Clothing</button>
+            <button type="button" id="details-tab" aria-pressed="false">Appearance</button>
+          </div>
+          <div id="clothing-panel">
+            <fieldset><legend>Top</legend><div class="swatches" id="shirts"></div></fieldset>
+            <fieldset><legend>Pattern</legend><div class="choices" id="patterns"></div></fieldset>
+            <fieldset><legend>Trousers</legend><div class="swatches" id="trousers"></div></fieldset>
+            <fieldset><legend>Shoes</legend><div class="swatches" id="footwear"></div></fieldset>
+          </div>
+          <div id="details-panel" hidden>
+            <fieldset><legend>Skin tone</legend><div class="swatches" id="tones"></div></fieldset>
+            <fieldset><legend>Hair color</legend><div class="swatches" id="hair"></div></fieldset>
+            <fieldset><legend>Glasses</legend><div class="choices" id="eyewear"></div></fieldset>
+            <fieldset><legend>Build</legend><div class="choices" id="build"></div></fieldset>
+          </div>
+          <p id="outfit-message" role="status"></p>
+          <div class="save-row">
+            <button type="button" id="shuffle-outfit">Randomize</button>
+            <button id="save-outfit" class="primary" type="button">Save appearance</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
     <div id="hud" hidden>
+      <button id="perspective" type="button" hidden title="Switch camera (C)">First person</button>
+      <button type="button" id="walk-view" aria-pressed="false" title="Switch view (V)" hidden>First person</button>
       <details id="menu" class="menu">
         <summary aria-label="Office menu" title="Office menu">⋯</summary>
         <div class="menu-content">
           <p id="connection" role="status">Connecting</p>
+          <button type="button" id="customize-live">Customize avatar</button>
+          <label for="quality">Graphics quality</label>
+          <select id="quality"><option value="balanced">Balanced</option><option value="high" selected>High</option><option value="ultra">Ultra</option></select>
           <label for="status">Availability</label>
           <select id="status" disabled><option>Available</option><option>Busy</option><option>Do Not Disturb</option><option>Away</option></select>
           <div class="zoom" aria-label="Camera zoom">
@@ -39,7 +87,7 @@
           <label class="sound-toggle"><input id="sound-effects" type="checkbox" checked> Sound effects</label>
           <button id="invite" type="button">Copy invite link</button>
           <button id="leave" type="button">Leave office</button>
-          <p class="keys">WASD to move · E to interact · F to wave</p>
+          <p class="keys">WASD to walk · Shift to run · E to interact · F to wave · C to switch camera · V for map</p>
         </div>
       </details>
 

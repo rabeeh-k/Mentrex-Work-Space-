@@ -2,12 +2,28 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { approachesDoor, colors, doors, inDoorway, move, nearbyPlayers, nearPlayer, nearSpot, presence, roomAt, spawn, speed } from './public/office.js';
+import { appearanceOptions, characters, defaultLook, isTint, approachesDoor, colors, complexions, fabrics, doors, inDoorway, move, nearbyPlayers, nearPlayer, nearSpot, presence, roomAt, spawn, speed, walkSpeed } from './public/office.js';
 
+const materials=['oak_veneer_01','wood_table_001','brown_leather','rectangular_parquet'];
 const files = {
   '/': ['index.html','text/html'], '/style.css':['style.css','text/css'],
   '/app.js':['app.js','text/javascript'], '/art.js':['art.js','text/javascript'],
   '/office.js':['office.js','text/javascript'],
+  '/office.mesh':['office.mesh.gz','application/octet-stream'],
+  '/doors.mesh':['doors.mesh.gz','application/octet-stream'],
+  '/environment.jpg':['environment.jpg','image/jpeg'],
+  '/worker.mesh':['worker.mesh.gz','application/octet-stream'],
+  '/motion.js':['motion.js','text/javascript'],
+  '/lighting.bin':['lighting.bin.gz','application/octet-stream'],
+  ...Object.fromEntries(characters.flatMap(id=>{
+    const path='avatars/'+id;
+    const normal=[`/${path}-normal.jpg`,[`${path}-normal.jpg`,'image/jpeg']];
+    return id==='jersey'?[normal]:[normal,[`/${path}.jpg`,[`${path}.jpg`,'image/jpeg']],
+      [`/${path}.mesh`,[`${path}.mesh.gz`,'application/octet-stream']]];
+  })),
+  ...Object.fromEntries(materials.map(name=>['/detail/'+name+'.jpg',['detail/'+name+'.jpg','image/jpeg']])),
+  ...Object.fromEntries([...materials,'jersey']
+    .map(name=>['/materials/'+name+'.jpg',['materials/'+name+'.jpg','image/jpeg']])),
   '/meeting.js':['meeting.js','text/javascript'],
   '/meeting-relay.js':['meeting-relay.js','text/javascript'],
   '/meeting-audio-worklet.js':['meeting-audio-worklet.js','text/javascript'],
@@ -166,7 +182,8 @@ export function officeServer() {
       try{
         const contents=await readFile(new URL('public/'+file,import.meta.url));
         res.writeHead(200,{
-          'Content-Type':type+'; charset=utf-8','Cache-Control':'no-cache',
+          'Content-Type':type.startsWith('text/')?type+'; charset=utf-8':type,'Cache-Control':'no-cache',
+          ...(file.endsWith('.gz')&&{'Content-Encoding':'gzip'}),
           'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
           'Permissions-Policy':'microphone=(self), camera=(self)',
           'Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
@@ -204,8 +221,14 @@ export function officeServer() {
         if(!name) return json(res,400,{error:'Enter a display name.'});
         if(players.size>=60) return json(res,503,{error:'The office is full.'});
         const token=randomUUID();
-        const color=colors.includes(data.color)?data.color:colors[players.size%colors.length];
-        const player={id:randomUUID(),name,color,...entrancePosition(),room:'entry',dir:'down',moving:false,seat:null,status:'Available',effect:null,energy:100,working:false};
+        const color=isTint(data.color)?data.color:colors[players.size%colors.length];
+        const denim=isTint(data.denim)?data.denim:fabrics[0];
+        const style={...defaultLook};
+        for(const [key,values] of Object.entries(appearanceOptions)){
+          if(values.includes(data[key]))style[key]=data[key];
+        }
+        const complexion=complexions.includes(data.complexion)?data.complexion:1;
+        const player={id:randomUUID(),name,color,denim,complexion,...style,...entrancePosition(),room:'entry',dir:'up',moving:false,seat:null,status:'Available',effect:null,energy:100,working:false};
         players.set(token,{player,seq:-1,dx:0,dy:0,lastInput:0,lastAction:0,disconnected:Date.now(),stream:null,call:null,pair:null,coffeeAt:0,signalWindow:0,signalCount:0,relayWindow:0,relayCount:0});
         return json(res,200,{token,player});
       }
@@ -220,13 +243,14 @@ export function officeServer() {
         return json(res,200,{ok:true});
       }
       if(data.type==='move'){
-        if(![-1,0,1].includes(data.dx)||![-1,0,1].includes(data.dy)||!Number.isSafeInteger(data.seq)){
+        if(![data.dx,data.dy].every(v=>Number.isFinite(v)&&Math.abs(v)<=1)||!Number.isSafeInteger(data.seq)){
           return json(res,400,{error:'Invalid movement.'});
         }
         if(Number.isSafeInteger(data.seq)&&data.seq>session.seq){
           session.seq=data.seq;
-          session.dx=[-1,0,1].includes(data.dx)?data.dx:0;
-          session.dy=[-1,0,1].includes(data.dy)?data.dy:0;
+          player.walking=data.walking===true;
+          session.dx=Math.abs(data.dx)<.0001?0:data.dx;
+          session.dy=Math.abs(data.dy)<.0001?0:data.dy;
           session.lastInput=Date.now();
         }
         return json(res,200,{ok:true});
@@ -288,6 +312,16 @@ export function officeServer() {
         return json(res,200,{callId:session.call.callId,iceServers:meetingIce});
       }
       const now=Date.now();
+      if(data.type==='appearance'){
+        const options=Object.entries(appearanceOptions);
+        if(!isTint(data.color)||!isTint(data.denim)||!complexions.includes(data.complexion)||
+           options.some(([key,values])=>key in data&&!values.includes(data[key]))){
+          return json(res,400,{error:'Select an available appearance.'});
+        }
+        Object.assign(player,{color:data.color,denim:data.denim,complexion:data.complexion});
+        for(const [key] of options)if(key in data)player[key]=data[key];
+        return json(res,200,{ok:true});
+      }
       if(now-session.lastAction<250) return json(res,429,{error:'Try again in a moment.'});
       session.lastAction=now;
       const all=snapshot();
@@ -366,7 +400,8 @@ export function officeServer() {
           if(session.coffeeAt&&now-session.coffeeAt<12_000) return json(res,409,{error:'Finish your coffee first.'});
           session.coffeeAt=now;
           player.energy=Math.min(100,player.energy+35);
-          player.effect={text:'☕',until:now+3000};
+          player.dir='right';
+          player.effect={text:'☕',until:now+5200};
           return json(res,200,{notice:'Coffee · +35 energy'});
         }else{
           return json(res,200,{board:spot.id,text:boards.get(spot.id)||''});
@@ -411,14 +446,17 @@ export function officeServer() {
       if(dx||dy){
         player.seat=null;
         player.working=false;
-        const scale=speed/30/Math.hypot(dx,dy);
+        const scale=(player.walking?walkSpeed:speed)/30/Math.hypot(dx,dy);
         const before={x:player.x,y:player.y,room:player.room};
         const next=move(player,dx*scale,dy*scale,Boolean(lockOwner),Boolean(bathroomOwner));
         player.moving=player.x!==next.x||player.y!==next.y;
         player.x=next.x;player.y=next.y;
-        player.dir=dx?(dx<0?'left':'right'):(dy<0?'up':'down');
+        player.dir=Math.abs(dx)>=Math.abs(dy)?(dx<0?'left':'right'):(dy<0?'up':'down');
         updateRoom(session);
-        if(player.moving) movements.push({before,player});
+        if(player.moving){
+          if(player.effect?.text==='☕') player.effect=null;
+          movements.push({before,player});
+        }
         if(player.room==='toilet') bathroomOwner=player.id;
         else if(bathroomOwner===player.id) bathroomOwner=null;
       }

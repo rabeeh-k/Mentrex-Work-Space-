@@ -5,10 +5,121 @@ import { runInNewContext } from 'node:vm';
 import { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
-import { doors, facingVector, furniture, roomAt, rooms, spawn, speed, spots, walkable } from './public/office.js';
+import { doors, doorLeaves, nearLeaf, move, facingVector, furniture, roomAt, rooms, spawn, speed, spots, walkable } from './public/office.js';
 import { officeServer } from './server.js';
+import { gunzipSync } from 'node:zlib';
+
+test('the browser receives the Blender environment, skinned motion library and textures',async t=>{
+  const server=officeServer();
+  t.after(()=>server.emit('close'));
+  const get=async path=>{
+    const res=request(server,'GET',path);
+    await new Promise(resolve=>res.once('finish',resolve));
+    assert.equal(res.statusCode,200,path);
+    return res;
+  };
+  const mesh=await get('/office.mesh');
+  assert.equal(mesh.headers['Content-Encoding'],'gzip');
+  const data=gunzipSync(Buffer.concat(mesh.chunks));
+  assert.equal(data.toString('ascii',0,4),'MX03');
+  assert.ok(data.length>34);
+  assert.equal((data.length-4)%30,0);
+  const surfaces=new Set(),screenUV=new Set();
+  for(let i=13;i<data.length;i+=10){
+    surfaces.add(data[i]&7);
+    // Bevels stop the rounded display corners just short of the UV extremes.
+    if(data[i]&128){
+      const u=data[i-3],v=data[i-2];
+      if(Math.min(u,255-u)<=2&&Math.min(v,255-v)<=2)screenUV.add(Math.round(u/255)+2*Math.round(v/255));
+    }
+  }
+  assert.equal(screenUV.size,4,'laptop display UVs span all four corners');
+  assert.deepEqual([...surfaces].sort(),[0,1,2,3,4,5,6,7]);
+  const panels=gunzipSync(Buffer.concat((await get('/doors.mesh')).chunks));
+  assert.equal(panels.toString('ascii',0,4),'MXD2');
+  let offset=52;
+  for(let leaf=0;leaf<6;leaf++){
+    const frame=panels.readUInt32LE(4+8*leaf),glass=panels.readUInt32LE(8+8*leaf);
+    assert.ok(frame>0&&frame%3===0);
+    assert.equal(glass,leaf===5?0:6);
+    const materials=new Set();
+    for(let j=0;j<frame;j++)materials.add(panels[offset+j*10+9]&7);
+    assert.ok(materials.has(7),'metal hardware');
+    assert.equal(materials.has(1),leaf===5,'solid oak only on bathroom door');
+    offset+=(frame+glass)*10;
+  }
+  assert.equal(panels.length,offset+5*6*10,'five fixed glass partitions');
+  assert.equal((await get('/environment.jpg')).chunks[0].readUInt16BE(),0xffd8);
+  const actor=await get('/worker.mesh');
+  const raw=gunzipSync(Buffer.concat(actor.chunks));
+  assert.equal(raw.toString('ascii',0,4),'MXH1');
+  const start=8+raw.readUInt32LE(4);
+  const {vertices,count,cup,bones,clips}=JSON.parse(raw.toString('utf8',8,start));
+  assert.equal(bones,33);
+  assert.ok(vertices<65536&&count>0&&cup>0);
+  let samples=0;
+  for(const name of ['walk','run','idle','typing','rest','sit','tired','wave','coffee']){
+    const [offset,steps,seconds]=clips[name];
+    assert.equal(offset,samples);
+    assert.equal(steps,Math.round(seconds*24));
+    samples+=steps+1;
+  }
+  assert.equal(raw.length,start+vertices*64+samples*bones*32+(count+cup)*2);
+  for(let i=start+vertices*64;i<raw.length-2*(count+cup);i+=32){
+    const norm=Math.hypot(...[0,4,8,12].map(k=>raw.readFloatLE(i+k)));
+    assert.ok(Math.abs(norm-1)<.001,'Every joint rotation is a unit quaternion');
+  }
+  await get('/motion.js');
+  for(const name of ['oak_veneer_01','wood_table_001','brown_leather','rectangular_parquet','jersey']){
+    const image=await get('/materials/'+name+'.jpg');
+    assert.equal(image.headers['Content-Type'],'image/jpeg');
+    assert.equal(image.chunks[0].readUInt16BE(),0xffd8);
+    if(name!=='jersey'){
+      const detail=await get('/detail/'+name+'.jpg');
+      assert.equal(detail.headers['Content-Type'],'image/jpeg');
+      assert.equal(detail.chunks[0].readUInt16BE(),0xffd8);
+    }
+  }
+});
+
+test('lighting and additional character data match the renderer',async t=>{
+  const server=officeServer();
+  t.after(()=>server.emit('close'));
+  async function download(url){
+    const res=request(server,'GET',url);
+    await new Promise(resolve=>res.once('finish',resolve));
+    assert.equal(res.statusCode,200,url);
+    const bytes=Buffer.concat(res.chunks);
+    return res.headers['Content-Encoding']==='gzip'?gunzipSync(bytes):bytes;
+  }
+  const light=await download('/lighting.bin');
+  assert.equal(light.length,1024*1280*2);
+  assert.ok(light.some(v=>v>150));
+  for(const id of ['jersey','knit','suit','tweed']){
+    const base='/avatars/'+id;
+    assert.equal((await download(base+'-normal.jpg')).readUInt16BE(),0xffd8);
+    if(id==='jersey')continue;
+    assert.equal((await download(base+'.jpg')).readUInt16BE(),0xffd8);
+    const raw=await download(base+'.mesh');
+    assert.equal(raw.toString('ascii',0,4),'MXC1');
+    const n=raw.readUInt32LE(4),count=raw.readUInt32LE(8);
+    assert.ok(n<65536&&n>0&&count%3===0);
+    assert.equal(raw.length,12+n*64+count*2);
+    for(let i=12;i<12+n*64;i+=64){
+      let weights=0;
+      for(let j=0;j<4;j++){
+        const bone=raw.readFloatLE(i+32+4*j);
+        assert.ok(Number.isInteger(bone)&&bone>=0&&bone<32);
+        weights+=raw.readFloatLE(i+48+4*j);
+      }
+      assert.ok(Math.abs(weights-1)<.001);
+    }
+    for(let i=12+n*64;i<raw.length;i+=2)assert.ok(raw.readUInt16LE(i)<n);
+  }
+});
 
 test('all rooms and interactions are reachable using the drawn doors', () => {
+  assert.equal(spots.some(spot=>spot.id.includes('bench')),false);
   const desk=furniture.find(item=>item.type==='desk');
   assert.equal(walkable(desk.x+desk.w/2,desk.y+desk.h/2),false);
   assert.equal(walkable(294,220),false);
@@ -107,6 +218,28 @@ test('two sessions see presence, movement, nearby waves, and the correct chat au
   assert.equal(restored.events('state')[0].length,2);
 });
 
+test('appearance changes reach the other player and invalid choices are rejected',async t=>{
+  const server=officeServer();
+  t.after(()=>server.emit('close'));
+  const a=await send(server,'/join',{name:'Amal',denim:'#292627',complexion:.88,character:'knit'});
+  assert.equal(a.player.character,'knit');
+  const b=await send(server,'/join',{name:'Ben'});
+  assert.equal(a.player.complexion,.88);
+  const stream=request(server,'GET','/events?token='+a.token);
+  const viewer=request(server,'GET','/events?token='+b.token);
+  t.after(()=>{stream.emit('close');viewer.emit('close');});
+  const outfit={token:a.token,type:'appearance',color:'#6252eb',denim:'#334249',complexion:.61,
+    character:'suit',fit:'broad',eyewear:'graphite',hair:'#291f1c',pattern:'stripe',shoes:'#402a22'};
+  await send(server,'/action',outfit);
+  await send(server,'/action',{...outfit,complexion:-2},400);
+  for(const fields of [{color:'no'},{character:'unknown'},{fit:3},{pattern:'unknown'},{shoes:'bad'}]){
+    await send(server,'/action',{...outfit,...fields},400);
+  }
+  const {token,type,...style}=outfit;
+  await eventually(()=>viewer.events('state').at(-1).some(p=>p.id===a.player.id&&
+    Object.keys(style).every(k=>p[k]===style[k])),'Outfit reaches Ben');
+});
+
 test('nearby chat scopes delivery to distance within a shared room',async t=>{
   t.mock.timers.enable({apis:['Date','setInterval'],now:1000});
   const server=officeServer();
@@ -182,7 +315,7 @@ test('meeting notes are shared and concurrent edits cannot overwrite newer notes
     t.mock.timers.tick(1000/30*ticks+1);
   }
   for(const session of sessions){
-    await step(session,0,-1,10);
+    await step(session,0,-1,Math.round((spawn.y-601)/(speed/30)));
     const ticksToBoard=Math.round((359-session.player.x)/(speed/30));
     const firstLeg=Math.floor(ticksToBoard/2);
     await step(session,1,0,firstLeg);
@@ -218,14 +351,14 @@ test('meeting lock blocks entry and call signals stay between current participan
     await act(client,{type:'move',seq:++client.seq,dx,dy});
     t.mock.timers.tick(ticks*1000/30+1);
   }
-  await step(host,0,-1,10);
+  await step(host,0,-1,Math.round((spawn.y-601)/(speed/30)));
   await step(host,1,0,17);
   await step(host,1,0,17);
   await step(host,0,0,2);
   assert.equal(state(host).occupants,1);
   await act(host,{type:'meeting-lock',locked:true});
   assert.equal(state(outside).lockOwner,host.player.id);
-  await step(guest,0,-1,10);
+  await step(guest,0,-1,Math.round((spawn.y-601)/(speed/30)));
   await step(guest,1,0,20);
   await step(guest,1,0,20);
   await step(guest,0,0,2);
@@ -365,6 +498,31 @@ test('laptop work drains energy, coffee restores it, and bathroom occupancy bloc
   assert.equal(current(guest).room,'toilet');
 });
 
+test('door pivots match the Blender stiles and swing away in both directions',()=>{
+  const pivots=[[140.4,636],[203.6,636],[259.735,486],[487.735,486],[278,586.265],[481.735,562]];
+  const closed=doors.flatMap((_,i)=>doorLeaves(i));
+  assert.deepEqual(closed.map(({hx,hy})=>[hx,hy]),pivots);
+  for(const [i,[x,y,w,h]] of doors.entries()){
+    for(const direction of [-1,1]){
+      for(const leaf of doorLeaves(i,direction)){
+        const {hx,hy,angle,span}=leaf;
+        const dx=span*Math.cos(angle),dy=span*Math.sin(angle);
+        assert.ok(Math.abs(w>h?dx:dy)<.001);
+        assert.equal(Math.sign(w>h?dy:dx),direction);
+        assert.ok(nearLeaf(leaf,hx+dx/2,hy+dy/2,1));
+        assert.ok(!nearLeaf(leaf,x+w/2,y+h/2,6),'walkway clear');
+      }
+    }
+  }
+});
+
+test('a closed room keeps the camera clear of the door and allows an exit',()=>{
+  assert.equal(move({x:270,y:600},4,0,true).x,270);
+  assert.equal(move({x:469,y:554},0,4,false,true).y,554);
+  assert.equal(move({x:280,y:600},-4,0,true).x,276);
+  assert.equal(move({x:469,y:564},0,-4,false,true).y,560);
+});
+
 test('entrance swings away from players approaching from either side and closes once clear',async t=>{
   t.mock.timers.enable({apis:['Date','setInterval'],now:1000});
   const server=officeServer();
@@ -377,13 +535,13 @@ test('entrance swings away from players approaching from either side and closes 
   const changes=target=>target.events('doors').filter(event=>event.index===0).map(event=>[event.open,event.direction]);
   assert.deepEqual(stream.events('doors')[0].initial,doors.map(()=>false));
   await act(-1,1);
-  t.mock.timers.tick(35);
+  t.mock.timers.tick(Math.round((spawn.y-636)/(speed/30))*1000/30+1);
   assert.deepEqual(changes(stream),[[true,-1]]);
   await act(0,2);
   t.mock.timers.tick(1250);
   assert.deepEqual(changes(stream),[[true,-1]]);
   await act(-1,3);
-  t.mock.timers.tick(500);
+  t.mock.timers.tick(630);
   await act(0,4);
   t.mock.timers.tick(750);
   assert.deepEqual(changes(stream),[[true,-1],[false,-1]]);

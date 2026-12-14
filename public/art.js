@@ -1,4 +1,6 @@
-import { doors, facingVector, furniture, nearPlayer, presence, rooms, size, sleepyEnergy, spots, walls } from './office.js';
+import { doors, doorLeaves, nearLeaf, facingVector, furniture, nearPlayer, presence, rooms, size, sleepyEnergy, spots, walls } from './office.js';
+
+import { loadActors } from './motion.js';
 
 const floor=document.createElement('canvas');
 floor.width=size.w;floor.height=size.h;
@@ -81,7 +83,9 @@ function wall([x,y,w,h,style]){
   }
 }
 function furnish({type,x,y,w,h,facing,style}){
-  if(type==='desk'){
+  if(type==='column'){
+    box(ctx,x,y,w,h,'#945525','#bf8146','#603618');
+  }else if(type==='desk'){
     shadow(ctx,x,y,w,h,7);
     box(ctx,x,y,w,h,'#a66c42','#d7a875','#634632');
     surface(ctx,x+2,y+2,w-4,h-4,'#e2b887','#bc8959');
@@ -90,19 +94,6 @@ function furnish({type,x,y,w,h,facing,style}){
     for(let j=y+21;j<y+h-9;j+=37){
       panel(ctx,x+27,j,4,3,1,'#503f37');
     }
-  }else if(type==='bench'){
-    shadow(ctx,x,y,w,h);
-    for(const legY of [y+3,y+h-3]){
-      fill(ctx,x+3,legY,13,4,'#5a392a');
-    }
-    box(ctx,x,y,w,h,'#b77e4b','#e4b578','#74482d');
-    for(const slat of [5,10,15]){
-      fill(ctx,x+slat,y+2,1,h-4,'#895532');
-      fill(ctx,x+slat+1,y+3,1,h-6,'#d7a369');
-    }
-    fill(ctx,x,y,4,h,'#745039');
-    fill(ctx,x+1,y+1,2,h-2,'#b08054');
-    fill(ctx,x+7,y+8,2,1,'#eac08b');fill(ctx,x+13,y+h-10,2,1,'#eac08b');
   }else if(type==='chair'){
     const lounge=style==='lounge';
     shadow(ctx,x+2,y+1,w-4,h-2,3);
@@ -188,14 +179,10 @@ function laptop(context,x,y,facing='up') {
   context.restore();
 }
 function swingingDoor(c,index,openness,locked){
-  const [x,y,w,h]=doors[index];
-  const horizontal=w>h, doubleDoor=index===0;
-  const span=((horizontal?w:h)-4)/(doubleDoor?2:1);
-  for(const opposite of doubleDoor?[false,true]:[false]){
+  for(const {hx,hy,angle,span} of doorLeaves(index,openness)){
     c.save();
-    c.translate(x+(horizontal?(opposite?w-2:2):w/2),y+(horizontal?h/2:2));
-    const swing=(horizontal?openness:-openness)*Math.PI*0.48;
-    c.rotate((horizontal?0:Math.PI/2)+(opposite?Math.PI-swing:swing));
+    c.translate(hx,hy);
+    c.rotate(angle);
     const color=locked?'#883e40':'#805b42';
     fill(c,1,-1,span,6,'#34262052');
     fill(c,0,-2,span,5,color);
@@ -525,19 +512,17 @@ function makeFurniture(mesh) {
   for(const item of furniture){
     const {type,x,y,w,h:d,facing,style}=item;
     const cx=x+w/2, cy=y+d/2;
-    if(type==='desk'||type==='bench'){
-      const bench=type==='bench', height=bench?8:14;
+    if(type==='column'){
+      mesh.box(cx,cy,0,w,d,32,'#ab652e');
+    }else if(type==='desk'){
+      const height=14;
       for(const lx of [-1,1]) for(const ly of [-1,1]){
         mesh.box(cx+lx*(w/2-4),cy+ly*(d/2-4),0,2.6,2.6,height,'#584437');
       }
-      mesh.box(cx,cy,height,w,d,2.8,bench?'#8c664a':'#a47954');
-      mesh.box(cx,cy,height+2.8,w+.4,d+.4,.9,bench?'#bd936e':'#d6ab7e');
-      if(bench){
-        for(const offset of [-5,0,5]) mesh.box(cx+offset,cy,height+3.7,3.8,d-1,.7,'#cda178');
-      }else{
-        mesh.box(cx,cy,height+3.7,9,d-28,.45,'#86634a');
-        for(let row=y+20;row<y+d-18;row+=38)mesh.box(cx,row,height+4.2,4,3,.3,'#483e38');
-      }
+      mesh.box(cx,cy,height,w,d,2.8,'#a47954');
+      mesh.box(cx,cy,height+2.8,w+.4,d+.4,.9,'#d6ab7e');
+      mesh.box(cx,cy,height+3.7,9,d-28,.45,'#86634a');
+      for(let row=y+20;row<y+d-18;row+=38)mesh.box(cx,row,height+4.2,4,3,.3,'#483e38');
     }else if(type==='chair'){
       const angle=facingAngle[facing], [dx,dy]=facingVector[facing];
       const lounge=style==='lounge', fabric=lounge?'#ac7a63':'#53645e';
@@ -594,22 +579,42 @@ function makeFurniture(mesh) {
   }
 }
 
-function makeDoors(mesh, angles, meetingLocked, bathroomLocked) {
-  for(const [index,[x,y,w,d]] of doors.entries()){
-    const horizontal=w>d, double=index===0;
+function simpleDoors(mesh,leaves,meetingLocked,bathroomLocked,walk) {
+  for(const {index,angle,span,hx,hy} of leaves){
+    const along=offset=>[hx+offset*Math.cos(angle),hy+offset*Math.sin(angle)];
     const locked=index===3&&meetingLocked||index===4&&bathroomLocked;
-    const length=((horizontal?w:d)-4)/(double?2:1);
-    const swing=(horizontal?1:-1)*(angles[index]||0)*Math.PI*.48;
-    for(const opposite of double?[false,true]:[false]){
-      const angle=(horizontal?0:Math.PI/2)+(opposite?Math.PI-swing:swing);
-      const hingeX=x+(horizontal?(opposite?w-2:2):w/2);
-      const hingeY=y+(horizontal?d/2:2);
-      const along=offset=>[hingeX+offset*Math.cos(angle),hingeY+offset*Math.sin(angle)];
-      mesh.box(...along(length/2),1,length,2.2,13,locked?'#884e49':'#926c50',angle);
-      mesh.box(...along(length/2),5,length*.61,2.35,6,locked?'#b97e72':'#94b5a7',angle);
-      mesh.box(...along(length-3),8,1.8,3.7,1.3,'#e0be77',angle);
+    if(walk){
+      for(const offset of [0,span-.6])mesh.box(...along(offset),0,1.2,1.6,70,'#242323',angle);
+      for(const z of [1,68])mesh.box(...along(span/2),z,span,1.6,1.5,'#242323',angle);
+      if(index===4)mesh.box(...along(span/2),1,span,1.5,68,'#b37644',angle);
+      mesh.box(...along(span-3),24,1.1,4,15,'#c2a06c',angle);
+      continue;
     }
+    mesh.box(...along(span/2),1,span,2.2,13,locked?'#884e49':'#926c50',angle);
+    mesh.box(...along(span/2),5,span*.61,2.35,6,locked?'#b97e72':'#94b5a7',angle);
+    mesh.box(...along(span-3),8,1.8,3.7,1.3,'#e0be77',angle);
   }
+}
+
+// MXD2 uses the same vertex layout as the office. Each leaf has two ranges,
+// the solid frame and hardware followed by a double-sided sheet of glass.
+function uploadDoors(gl,data){
+  const view=new DataView(data);
+  if(data.byteLength<52||view.getUint32(0)!==0x4d584432)throw Error('Invalid door mesh');
+  let start=0;
+  const parts=Array.from({length:12},(_,i)=>{
+    const count=view.getUint32(4+i*4,true);
+    const part={start,count};
+    if(count%3)throw Error('Invalid triangle count');
+    start+=count;
+    return part;
+  });
+  const partitions=(data.byteLength-52)/10-start;
+  if(partitions!==30)throw Error('Incomplete glass partitions');
+  const buffer=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+  gl.bufferData(gl.ARRAY_BUFFER,new Uint8Array(data,52),gl.STATIC_DRAW);
+  return {buffer,parts,partitions,partitionStart:start};
 }
 
 function makePlayer(mesh, p, now, highlight, effect) {
@@ -650,27 +655,367 @@ function makePlayer(mesh, p, now, highlight, effect) {
   }
 }
 
-function createProgram(gl) {
+// Render once, then filter the screen through mipmaps as desks recede.
+function laptopDisplay(){
+  const canvas=document.createElement('canvas');
+  canvas.width=1024;
+  canvas.height=512;
+  const c=canvas.getContext('2d');
+  const rect=(x,y,w,h,color)=>{c.fillStyle=color;c.fillRect(x,y,w,h);};
+  const label=(text,x,y,color)=>{c.fillStyle=color;c.fillText(text,x,y);};
+  rect(0,0,1024,512,'#182433');
+  rect(0,0,204,512,'#101b28');
+  rect(0,0,1024,40,'#0d1622');
+  rect(204,0,198,40,'#203041');
+  rect(204,0,198,3,'#57c3b0');
+  rect(0,484,1024,28,'#176d7c');
+  c.font='16px monospace';
+  label('MENTREX',23,26,'#bed3ed');
+  label('workspace.js',230,26,'#a7e4c8');
+  label('layout.css',428,26,'#8c9bae');
+  label('main',21,504,'white');
+  label('JavaScript    UTF-8',812,504,'white');
+  const files=['⌄  workspace','  ⌄  public','     index.html','     layout.css','     workspace.js','     camera.js','     render.js','  ›  assets','  ›  scripts','     README.md'];
+  rect(0,154,204,27,'#26405b');
+  files.forEach((file,i)=>label(file,14,69+i*26,i===4?'#abedcc':'#9db7c7'));
+  const lines=[
+    "import { camera, scene } from './render.js'","",
+    'const viewport = document.querySelector("canvas")','const width = viewport.clientWidth',
+    'const height = viewport.clientHeight','',
+    'function resize() {','  camera.aspect = width / height','  camera.updateProjectionMatrix()','}',
+    '','function draw(time) {','  scene.update(time)','  scene.render(camera)','  requestAnimationFrame(draw)','}',
+    '','window.addEventListener("resize", resize)','requestAnimationFrame(draw)'
+  ];
+  c.font='17px monospace';
+  lines.forEach((line,i)=>{
+    const y=66+i*22;
+    label(String(i+1),226,y,'#708392');
+    let x=273;
+    for(const word of line.split(/(import|from|const|function|"[^"]*"|'[^']*'|[a-zA-Z]+(?=\())/)){
+      const color=/^(import|from|const|function)$/.test(word)?'#cf9ffc':/^["']/.test(word)?'#ebbc87':
+        /^[a-zA-Z]+$/.test(word)?'#65dccc':'#bfd1ea';
+      label(word,x,y,color);
+      x+=c.measureText(word).width;
+    }
+  });
+  return canvas;
+}
+
+function addLaptop(mesh,p){
+  // The furnished stations already have Blender laptops.
+  if(/^one-(l[0-3]|r[0-4])$/.test(p.seat)||p.seat==='meeting-c')return;
+  const angle=facingAngle[p.dir], [dx,dy]=facingVector[p.dir];
+  const panel=(across,forward,z,w,d,h,tone)=>{
+    mesh.box(p.x+forward*dx-across*dy,p.y+forward*dy+across*dx,z,w,d,h,tone,angle);
+  };
+  panel(0,24,22.98,11.5,7.6,.5,'#a4a6aa');
+  panel(0,24.8,23.48,10,3.6,.12,'#25262a');
+  for(let row=0;row<4;row++)for(let key=0;key<15;key++){
+    panel((key-7)*.64,23.6+row*.8,23.60,.56,.66,.085,'#45454b');
+  }
+  panel(0,21.8,23.48,3.5,1.8,.06,'#737478');
+  panel(0,27.6,23.32,11.5,.39,7.2,'#38393c');
+  for(const [u,v] of [[0,0],[0,1],[1,1],[0,0],[1,1],[1,0]]){
+    const side=(u-.5)*10.9;
+    mesh.vertices.push(p.x+dx*27.35-dy*side,p.y+dy*27.35+dx*side,30.1-v*6.3,u,v,-1);
+  }
+}
+
+function createProgram(gl,detail) {
   const sources=[
     [gl.VERTEX_SHADER,`
-      attribute vec3 point;
-      attribute vec3 color;
+      uniform float rotor;
+      uniform bool walk;
+      uniform vec3 eye;
+      uniform vec2 right;
+      uniform float pitch;
+      attribute vec3 position;
+      attribute vec4 color;
+      uniform bool model;
+      uniform vec4 hinge;
+      uniform bool shadowPass;
+      varying vec3 world;
+      varying vec2 lightUV;
       uniform vec2 viewport;
       uniform vec2 origin;
       uniform vec2 tilt;
       uniform float scale;
-      varying vec3 shade;
+      varying vec4 shade;
+      varying vec2 uv;
       void main() {
+        vec3 point = model ? position / 32.0 : position;
+        float flags = model ? floor(color.a * 255. + .5) : 0.;
+        float cut = mod(floor(flags/8.),4.);
+        float axis = floor(flags/32.);
+        if (walk && mod(flags,8.)==5.) {
+          bool left=point.x<288.;
+          vec3 hub=vec3(left?87.42:445.32,point.y>235.?290.:(left?175.48:154.),67.41);
+          vec3 shaft=normalize(vec3(left?1.:-1.,0.,-.286));
+          vec3 v=point-hub;
+          point=hub+v*cos(rotor)+cross(shaft,v)*sin(rotor)+shaft*dot(shaft,v)*(1.-cos(rotor));
+        }
+        uv = axis==0. ? point.yz : axis==1. ? point.xz : axis==2. ? point.xy : point.yx;
+        if (hinge.x>0.) {
+          vec2 relative=point.xy-hinge.xy;
+          point.xy=hinge.xy+mat2(hinge.z,hinge.w,-hinge.w,hinge.z)*relative;
+        }
+        if (!walk || shadowPass) {
+          if (cut == 3.) {
+            gl_Position = vec4(2.,2.,2.,1.);
+            return;
+          }
+          if (cut == 1.) point.z *= .34;
+          if (cut == 2.) point.z *= .57;
+        }
+        world = point;
+        // Both the packed Blender model and the live laptop carry screen UVs.
+        bool display=flags>=128.||(!model&&color.b<0.);
+        shade = vec4(color.rgb,display?8.:mod(flags,8.));
+        lightUV = (point.xy + point.z * vec2(.33, -.25) + vec2(0., 40.)) / 768.;
+        if (shadowPass) {
+          gl_Position = vec4(lightUV * 2.0 - 1.0, -point.z / 128., 1.);
+          return;
+        }
+        if (walk) {
+          vec3 delta = point - eye;
+          float ahead = dot(delta.xy,vec2(right.y,-right.x));
+          float depth = ahead*cos(pitch) + delta.z*sin(pitch);
+          float vertical = delta.z*cos(pitch) - ahead*sin(pitch);
+          vec2 plane = vec2(dot(delta.xy,right),vertical)*scale;
+          gl_Position = vec4(2.*plane/viewport,depth*1.002-1.6,depth);
+          return;
+        }
         vec2 screen = origin + scale * vec2(point.x, tilt.x * point.y - tilt.y * point.z);
         float distance = -(tilt.y * point.y + tilt.x * point.z) / 2048.0;
         gl_Position = vec4(2.0 * screen.x / viewport.x - 1.0, 1.0 - 2.0 * screen.y / viewport.y, distance, 1.0);
-        shade = color;
       }`],
     [gl.FRAGMENT_SHADER,`
-      precision mediump float;
-      varying vec3 shade;
-      void main() { gl_FragColor = vec4(shade, 1.0); }`],
+      ${gl.getExtension('OES_standard_derivatives')?'#extension GL_OES_standard_derivatives : enable':''}
+      precision highp float;
+      uniform vec3 eye;
+      uniform vec2 feet[4];
+      uniform bool reflection;
+      uniform sampler2D mirror;
+      uniform vec2 pixels;
+      uniform sampler2D ambient;
+      uniform sampler2D environment;
+      uniform bool glazing;
+      uniform vec4 hinge;
+      uniform bool probesReady;
+      uniform float fidelity;
+      uniform bool shadowPass;
+      uniform bool model;
+      uniform sampler2D shadows;
+      uniform sampler2D oak;
+      uniform sampler2D walnut;
+      uniform sampler2D leather;
+      uniform sampler2D parquet;
+      ${detail?'#define SURFACE_DETAIL\n':''}
+      #ifdef SURFACE_DETAIL
+      uniform sampler2D oakDetail,walnutDetail,leatherDetail,parquetDetail,desktop;
+      #endif
+      varying vec2 uv;
+      uniform bool walk;
+      varying vec4 shade;
+      varying vec3 world;
+      varying vec2 lightUV;
+
+      vec2 lampOffset(vec2 p){
+        float column=p.x<150.?117.:p.x<215.5?183.:p.x<292.?248.:p.x<368.?336.:p.x<433.5?400.:467.;
+        float row=p.y<131.?92.:p.y<209.?170.:p.y<287.?248.:p.y<368.?326.:p.y<467.?410.:p.y<562.5?524.:601.;
+        return (p-vec2(column,row))/vec2(65.7,78.);
+      }
+      // Equirectangular Cycles captures. Project the reflection onto the room
+      // walls before sampling so nearby details shift with the viewer.
+      vec3 probe(vec3 dir,float blur) {
+        float row=0.;
+        vec2 center=vec2(236.,252.),lo=vec2(72.,46.),hi=vec2(504.,486.);
+        if(world.y>=485.){
+          if(world.x<278.){
+            row=1.;center=vec2(181.,578.);lo=vec2(72.,486.);hi=vec2(278.,636.);
+          }else if(world.x<438.){
+            row=2.;center=vec2(352.,579.);lo=vec2(278.,486.);hi=vec2(438.,636.);
+          }else{
+            row=3.;center=vec2(473.,517.);lo=vec2(438.,486.);hi=vec2(504.,562.);
+          }
+        }
+        vec3 bounds=mix(vec3(lo,0.),vec3(hi,89.),step(vec3(0.),dir));
+        vec3 distanceToWall=(bounds-world)/(dir+vec3(.00001));
+        float travel=min(min(distanceToWall.x,distanceToWall.y),distanceToWall.z);
+        vec3 ray=normalize(world+max(0.,travel)*dir-vec3(center,43.5));
+        vec2 coord=vec2(.5+atan(ray.x,-ray.y)*.15915494,.5-asin(clamp(ray.z,-1.,1.))*.31830989);
+        coord.y=(row+clamp(coord.y,.018,.982))*.25;
+        return texture2D(environment,coord,blur).rgb;
+      }
+      void main() {
+        if (shadowPass) {
+          gl_FragColor = vec4((world.z + 16.) / 128., 0., 0., 1.);
+          return;
+        }
+        if(reflection && world.x<443.45)discard;
+        vec3 rgb = shade.rgb;
+        if(shade.a>7.5){
+          #ifdef SURFACE_DETAIL
+          rgb=texture2D(desktop,shade.rg).rgb;
+          rgb+=vec3(.035,.045,.055)*(1.-shade.g);
+          #else
+          rgb=vec3(.08,.15,.19);
+          #endif
+          gl_FragColor=vec4(rgb,1.);
+          return;
+        }
+        if(glazing){
+          vec3 tint=vec3(.52,.69,.72);
+          float alpha=.115;
+          float band=abs(world.z-30.72);
+          float etch=shade.r*(1.-smoothstep(9.65,9.98,band)+
+            1.-smoothstep(.62,.92,abs(band-12.54)));
+          #ifdef GL_OES_standard_derivatives
+          vec3 n=normalize(cross(dFdx(world),dFdy(world)));
+          vec3 v=normalize(eye-world);
+          float fresnel=pow(1.-min(1.,abs(dot(n,v))),5.);
+          if(probesReady){
+            vec3 bounced=probe(reflect(-v,n),.65);
+            tint=mix(tint,bounced,.84);
+          }
+          alpha+=.63*fresnel;
+          #endif
+          tint=mix(tint,vec3(.83,.84,.805),etch*.78);
+          gl_FragColor=vec4(tint,mix(alpha,.64,etch));
+          return;
+        }
+        if (model) {
+          float cover = 0.;
+          for (int x=-1; x<=1; x++) for (int y=-1; y<=1; y++) {
+            float z = texture2D(shadows,lightUV+vec2(float(x),float(y))*.00065).r*128.-16.;
+            cover += smoothstep(.9, 2.4, z-world.z);
+          }
+          vec4 contact=texture2D(ambient,(world.xy-vec2(32.))/vec2(512.,640.));
+          float ao=world.z<1.95?contact.r:contact.a*(1.-smoothstep(.23,.75,abs(world.z-23.)));
+          rgb*=1.-ao*vec3(.62,.65,.69);
+          // The overhead shadow map has cutaway walls. Limit its contribution on
+          // upright surfaces so furniture cannot cast phantom bars on wall tiles.
+          float projected=1.;
+          #ifdef GL_OES_standard_derivatives
+          if(walk)projected=.16+.84*abs(normalize(cross(dFdx(world),dFdy(world))).z);
+          #endif
+          rgb*=1.-cover*projected*vec3(.017,.018,.019);
+          // Preserve the tint from Blender and sample scanned grain in metres.
+          float textureLight=1.;
+          vec3 finish=vec3(.5,.5,.48);
+          if(shade.a>.5 && shade.a<4.5){
+            vec2 tile=uv/(shade.a<1.5?46.2:shade.a<2.5?49.5:shade.a<3.5?14.1:115.2);
+            if(shade.a<1.5)textureLight=texture2D(oak,tile).g/.59;
+            else if(shade.a<2.5)textureLight=texture2D(walnut,tile).r/.29;
+            else if(shade.a<3.5)textureLight=texture2D(leather,tile).r/.35;
+            else textureLight=texture2D(parquet,tile).g/.39;
+            #ifdef SURFACE_DETAIL
+            if(walk&&fidelity>.5){
+              if(shade.a<1.5)finish=texture2D(oakDetail,tile).rgb;
+              else if(shade.a<2.5)finish=texture2D(walnutDetail,tile).rgb;
+              else if(shade.a<3.5)finish=texture2D(leatherDetail,tile).rgb;
+              else finish=texture2D(parquetDetail,tile).rgb;
+            }
+            #endif
+            rgb*=mix(1.,clamp(textureLight,.48,1.58),.76);
+          }
+          if(walk){
+            // Align the pools of light with the rows of downlights in Blender.
+            vec2 ceilingLight=lampOffset(world.xy);
+            float pool=exp(-6.*dot(ceilingLight,ceilingLight));
+            float daylight=exp(-abs(world.y-64.)/122.)+.62*exp(-abs(world.x-73.)/66.);
+            float cove=exp(-abs(world.z-79.)/13.);
+            rgb*=vec3(.974,.925,.879)+pool*vec3(.188,.158,.129)+daylight*vec3(.085,.127,.184)+cove*.056;
+            // Warm light washes from the ceiling cans and the café wall lights.
+            float down=clamp((world.z-35.)/50.,0.,1.);
+            float wash=exp(-pow(abs(world.z-66.)/17.,2.));
+            float strip=exp(-abs(world.y-631.)*.38);
+            float cones=pow(.5+.5*cos((world.x-117.)*.0952),4.);
+            rgb*=1.-.10*down+.24*down*pool;
+            // Warm penumbra around the recessed ceiling lamps.
+            float halo=exp(-dot(ceilingLight,ceilingLight)*54.)*smoothstep(77.,87.,world.z);
+            rgb+=vec3(.26,.205,.139)*halo;
+            rgb+=vec3(1.,.82,.63)*(.19*strip*wash*cones+.038*cove*pool);
+            if(world.y>726.)rgb+=vec3(1.,.79,.53)*.11*exp(-abs(abs(world.z-45.)-12.)*.29);
+            rgb*=1.-.12*exp(-abs(world.z-3.)*.31)*step(1.95,world.z);
+            if(shade.a>5.5 && shade.a<6.5 && !reflection){
+              vec2 at=gl_FragCoord.xy/pixels;
+              rgb=texture2D(mirror,vec2(1.-at.x,at.y)).rgb*.91+vec3(.038,.048,.055);
+            }
+            #ifdef GL_OES_standard_derivatives
+            vec3 dx=dFdx(world),dy=dFdy(world);
+            vec3 normal=normalize(cross(dx,dy));
+            vec3 ray=normalize(eye-world);
+            #ifdef SURFACE_DETAIL
+            // Derive tangent directions after hinge rotation, with the original
+            // wood grain orientation on every side of a desk or door.
+            vec2 du=dFdx(uv),dv=dFdy(uv);
+            if(fidelity>.5&&shade.a>.5&&shade.a<4.5){
+              vec3 s=cross(dy,normal),t=cross(normal,dx);
+              vec3 tangent=s*du.x+t*dv.x,bitangent=s*du.y+t*dv.y;
+              float inv=inversesqrt(max(1.e-14,max(dot(tangent,tangent),dot(bitangent,bitangent))));
+              vec2 relief=(finish.rg-.5)*(shade.a>2.5&&shade.a<3.5?.78:1.65);
+              vec3 fine=normalize(normal+inv*(tangent*relief.x-bitangent*relief.y));
+              rgb*=1.+.62*dot(fine-normal,vec3(-.44,.38,.8));
+              normal=fine;
+            }
+            #endif
+            float edge=pow(clamp(1.-abs(dot(normal,ray)),0.,1.),4.);
+            vec3 reflected=reflect(-ray,normal);
+            float gloss=pow(max(0.,dot(reflected,normalize(vec3(-.32,.26,.89)))),mix(55.,9.,finish.b));
+            float spec=shade.a>6.5?.44:shade.a>3.5&&shade.a<4.5?.093:.043;
+            rgb+=vec3(1.,.935,.86)*spec*(.48*edge+gloss);
+            if(fidelity>.5&&abs(normal.z)<.3){
+              float lobe=pow(max(0.,reflected.z),8.);
+              rgb+=vec3(.17,.135,.11)*lobe*(.25+.75*pool)*smoothstep(30.,80.,world.z);
+            }
+            if(probesReady&&fidelity>.5&&(shade.a>6.5||shade.a>0.5&&shade.a<4.5||world.z<1.95)){
+              bool metal=shade.a>6.5;
+              bool floorFinish=world.z<1.95;
+              float roughness=metal?.88:1.22+finish.b*3.9;
+              vec3 indirect=probe(reflected,roughness);
+              float weight=metal?.36+.34*edge:floorFinish?.115+.38*edge:.065+.21*edge;
+              if(!metal)weight*=1.36-.94*finish.b;
+              if(metal){
+                indirect*=mix(vec3(1.),rgb,.31);
+                if(hinge.x>0.){
+                  // The door pulls have a brighter, brushed finish than the frames.
+                  weight=.69;
+                  indirect=clamp((indirect-.46)*1.52+.5,0.,1.)*vec3(1.,.96,.87);
+                }
+              }
+              rgb=mix(rgb,indirect,weight*(1.-ao));
+            }
+            if(fidelity>.5&&world.z<1.95&&reflected.z>.06){
+              vec2 footprint=world.xy+reflected.xy*(88.8-world.z)/reflected.z;
+              vec2 fixtures=lampOffset(footprint);
+              float highlight=exp(-29.*dot(fixtures,fixtures));
+              rgb+=vec3(1.,.9,.72)*(.032+.155*highlight)*(.18+.8*edge)*(1.-ao);
+            }
+            float distanceFade=smoothstep(65.,500.,length(world-eye));
+            rgb=mix(rgb,vec3(.72,.70,.67),.086*distanceFade);
+            #endif
+          }
+          if(world.z<2.){
+            for(int i=0;i<4;i++){
+              vec2 delta=(world.xy-feet[i])/vec2(10.,7.);
+              rgb*=1.-.34*(1.-smoothstep(.0,1.8,dot(delta,delta)));
+            }
+          }
+        }
+        if(walk&&!reflection){
+          vec2 lens=gl_FragCoord.xy/pixels-.5;
+          rgb=max(vec3(0.),(rgb-.44)*1.052+.44);
+          rgb*=1.024-.27*dot(lens,lens);
+          rgb=rgb/(1.+max(rgb-.84,vec3(0.))*.66);
+        }
+        gl_FragColor = vec4(rgb, 1.);
+      }`],
   ];
+  return compile(gl,sources);
+}
+
+function compile(gl,sources){
   const program=gl.createProgram();
   for(const [type,source] of sources){
     const shader=gl.createShader(type);
@@ -683,6 +1028,204 @@ function createProgram(gl) {
   gl.linkProgram(program);
   if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
   return program;
+}
+
+export async function portraitRenderer(canvas){
+  const gl=canvas.getContext('webgl',{alpha:true,antialias:true});
+  if(!gl)throw Error('Preview needs WebGL');
+  gl.enable(gl.DEPTH_TEST);
+  const actors=await loadActors(gl,compile,rgb);
+  let revision=0;
+  return async (style,angle,face=false)=>{
+    const current=++revision;
+    await actors.prepare(style.character);
+    if(current!==revision)return;
+    gl.viewport(0,0,canvas.width,canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    const distance=face?32:79;
+    const camera={walk:true,preview:true,viewport:[canvas.width,canvas.height],origin:[0,0],tilt:[1,0],
+      eye:[Math.sin(angle)*distance,Math.cos(angle)*distance,face?48:32],right:[Math.cos(angle),-Math.sin(angle)],
+      pitch:face?-.064:-.057,scale:canvas.height*(face?1.56:1.28)};
+    actors([{...style,id:'portrait',x:0,y:0,dir:'down'}],camera,0,0,true);
+  };
+}
+
+// The exporter groups geometry spatially. Compute conservative bounds once,
+// then coalesce touching ranges to avoid a draw call for every object.
+function officeBlocks(data){
+  const packed=new Int16Array(data.buffer,data.byteOffset,data.byteLength/2);
+  const blocks=[];
+  for(let start=0;start<packed.length;start+=15*384){
+    let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity,hidden=true;
+    const end=Math.min(packed.length,start+15*384);
+    for(let i=start;i<end;i+=5){
+      left=Math.min(left,packed[i]);
+      top=Math.min(top,packed[i+1]);
+      right=Math.max(right,packed[i]);
+      bottom=Math.max(bottom,packed[i+1]);
+      if((data[2*i+9]&24)!==24)hidden=false;
+    }
+    blocks.push({start:start/5,x:(left+right)/64,y:(top+bottom)/64,
+      radius:Math.hypot(right-left,bottom-top)/64+7,hidden});
+  }
+  return blocks;
+}
+
+// Keep colour and depth together. This lets an animated player pass behind
+// furniture without submitting the entire building for every animation frame.
+function fixedViewCache(gl){
+  if(!gl.getExtension('WEBGL_depth_texture')||!gl.getExtension('EXT_frag_depth'))return;
+  const program=compile(gl,[
+    [gl.VERTEX_SHADER,`
+      attribute vec2 corner;
+      varying vec2 at;
+      void main(){ at=corner*.5+.5; gl_Position=vec4(corner,0.,1.); }`],
+    [gl.FRAGMENT_SHADER,`#extension GL_EXT_frag_depth : require
+      precision highp float;
+      varying vec2 at;
+      uniform sampler2D background, distanceMap;
+      uniform bool enhance;
+      uniform vec2 texel;
+      uniform vec2 feet[4], span, origin, tilt, right;
+      uniform float scale, pitch;
+      uniform bool walk;
+      uniform vec3 eye;
+
+      // Accumulate horizon angles in opposite directions. A plane's two
+      // slopes cancel, including when a wall is viewed almost edge-on.
+      float horizon(vec2 offset,float forward,float radius){
+        float sampled=texture2D(distanceMap,at+offset).r;
+        float delta=forward-.8/max(.001,1.001-sampled);
+        float angle=delta*inversesqrt(delta*delta+radius*radius);
+        return angle*(1.-smoothstep(3.,13.,abs(delta)));
+      }
+      float cavity(vec2 axis,float forward,float radius){
+        vec2 offset=axis*radius*scale/(span*forward);
+        float pair=horizon(offset,forward,radius)+horizon(-offset,forward,radius);
+        return max(0.,pair-.085);
+      }
+      vec3 finishSurface(vec3 color,float forward){
+        float stepSize=clamp(1.55*forward/scale,.4,1.5);
+        // Interleave the directions over the supersampled pixels. Keep the
+        // pattern stable while idle and avoid repeated silhouettes at corners.
+        float sampleId=mod(gl_FragCoord.x-.5,2.)+2.*mod(gl_FragCoord.y-.5,2.);
+        float theta=.392699*sampleId;
+        vec2 axis=vec2(cos(theta),sin(theta));
+        float contact=0.;
+        float r=stepSize*(.74+.138*sampleId);
+        for(int i=0;i<3;i++){
+          contact+=cavity(axis,forward,r)+cavity(vec2(-axis.y,axis.x),forward,r);
+          axis=mat2(.7934,.6088,-.6088,.7934)*axis;
+          r*=2.;
+        }
+        vec3 local=.25*(texture2D(background,at+texel.xy).rgb+texture2D(background,at-texel.xy).rgb+
+          texture2D(background,at+vec2(texel.x,-texel.y)).rgb+texture2D(background,at-vec2(texel.x,-texel.y)).rgb);
+        color+=clamp((color-local)*.23,vec3(-.034),vec3(.034));
+        return color*(1.-vec3(.06,.067,.074)*min(5.,contact));
+      }
+      void main(){
+        float depth=texture2D(distanceMap,at).r;
+        vec4 rgb=texture2D(background,at);
+        vec2 point=(vec2(at.x,1.-at.y)*span-origin)/scale;
+        float distance=(.5-depth)*4096.;
+        float z=distance*tilt.x-point.y*tilt.y;
+        point.y=point.y*tilt.x+distance*tilt.y;
+        if(walk){
+          float forward=1.6/max(.002,2.002-2.*depth);
+          if(enhance&&depth<1.)rgb.rgb=finishSurface(rgb.rgb,forward);
+          vec2 plane=(at-.5)*span*forward/scale;
+          z=eye.z+plane.y*cos(pitch)+forward*sin(pitch);
+          point=eye.xy+right*plane.x+vec2(right.y,-right.x)*(forward*cos(pitch)-plane.y*sin(pitch));
+        }
+        if(z<2.){
+          for(int i=0;i<4;i++){
+            vec2 delta=(point-feet[i])/vec2(10.,7.);
+            rgb.rgb*=1.-.34*(1.-smoothstep(0.,1.8,dot(delta,delta)));
+          }
+        }
+        gl_FragColor=rgb;
+        gl_FragDepthEXT=depth;
+      }`]
+  ]);
+  const loc=name=>gl.getUniformLocation(program,name);
+  const frame=gl.createFramebuffer(), buffer=gl.createBuffer();
+  const color=gl.createTexture(),depth=gl.createTexture();
+  const attr=gl.getAttribLocation(program,'corner');
+  gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+  let last,w=0,h=0;
+  return function backdrop(state,view,draw){
+    const {width,height,scale,x,y,cos,sin,feet}=view;
+    const key=[view.w,view.h,width,height,scale,x,y,cos,sin,state.version,view.walk,...view.eye,view.pitch,...view.right].join('/');
+    if(last!==key||view.live){
+      gl.bindFramebuffer(gl.FRAMEBUFFER,frame);
+      if(w!==view.w||h!==view.h){
+        w=view.w;h=view.h;
+        const ratio=Math.min(view.enhance?1:1.35,Math.sqrt(view.budget/(w*h)),gl.getParameter(gl.MAX_TEXTURE_SIZE)/Math.max(w,h));
+        const a=Math.round(w*ratio),b=Math.round(h*ratio);
+        gl.activeTexture(gl.TEXTURE7);
+        for(const [tex,mode,format,type,attachment] of [
+          [color,gl.LINEAR,gl.RGBA,gl.UNSIGNED_BYTE,gl.COLOR_ATTACHMENT0],
+          [depth,gl.NEAREST,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,gl.DEPTH_ATTACHMENT]
+        ]){
+          gl.bindTexture(gl.TEXTURE_2D,tex);
+          gl.texImage2D(gl.TEXTURE_2D,0,format,a,b,0,format,type,null);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,mode);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,mode);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER,attachment,gl.TEXTURE_2D,tex,0);
+        }
+        gl.bindTexture(gl.TEXTURE_2D,state.ambient);
+        gl.activeTexture(gl.TEXTURE0);
+        if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){
+          gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+          state.backdrop=null;
+          return draw();
+        }
+        state.cacheSize=[a,b];
+      }
+      gl.viewport(0,0,...state.cacheSize);
+      gl.uniform2fv(state.uniforms.pixels,state.cacheSize);
+      gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+      gl.uniform2fv(state.uniforms['feet[0]'],new Float32Array(8).fill(-100));
+      draw();
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      gl.viewport(0,0,w,h);
+      gl.uniform2f(state.uniforms.pixels,w,h);
+      last=key;
+    }
+    gl.useProgram(program);
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D,color);
+    gl.uniform1i(loc('background'),7);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D,depth);
+    gl.uniform1i(loc('distanceMap'),6);
+    gl.uniform1i(loc('enhance'),view.enhance);
+    gl.uniform2f(loc('texel'),1/state.cacheSize[0],1/state.cacheSize[1]);
+    gl.uniform2fv(loc('feet[0]'),feet);
+    gl.uniform2f(loc('span'),width,height);
+    gl.uniform2f(loc('origin'),x,y);
+    gl.uniform2f(loc('tilt'),cos,sin);
+    gl.uniform1f(loc('scale'),scale);
+    gl.uniform1i(loc('walk'),view.walk);
+    gl.uniform3fv(loc('eye'),view.eye);
+    gl.uniform2fv(loc('right'),view.right);
+    gl.uniform1f(loc('pitch'),view.pitch);
+    gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+    gl.enableVertexAttribArray(attr);
+    gl.vertexAttribPointer(attr,2,gl.FLOAT,false,8,0);
+    gl.depthFunc(gl.LEQUAL);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.depthFunc(gl.LESS);
+    gl.disableVertexAttribArray(attr);
+    gl.bindTexture(gl.TEXTURE_2D,state.reflection?.mirror??null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.useProgram(state.program);
+    gl.enableVertexAttribArray(state.point);
+    gl.enableVertexAttribArray(state.color);
+  };
 }
 
 export function createOfficeRenderer(overlay) {
@@ -699,36 +1242,218 @@ export function createOfficeRenderer(overlay) {
   const glData=new Float32Array(world.vertices);
   const visible=overlay.getContext('2d');
   const defaultTilt=.68;
-  let resources, lost=false, camera=defaultTilt, targetCamera=camera, lastDraw;
+  let fidelity='high', follow=false, armLength=53;
+  let walking=false, yaw=0, pitch=-.13, targetYaw=0, targetPitch=-.13;
+  let stridePhase=0, priorPosition, sway=0;
+  let resources, lost=false, camera=defaultTilt, targetCamera=camera, lastDraw, modelData;
   const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
 
   function initialize(){
-    const program=createProgram(gl);
+    const detail=gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>=13&&!!gl.getExtension('OES_standard_derivatives');
+    const program=createProgram(gl,detail);
     gl.useProgram(program);
     gl.enable(gl.DEPTH_TEST);
     gl.clearColor(0,0,0,0);
     const floorBuffer=gl.createBuffer(), activeBuffer=gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER,floorBuffer);
     gl.bufferData(gl.ARRAY_BUFFER,glData,gl.STATIC_DRAW);
-    const point=gl.getAttribLocation(program,'point'), color=gl.getAttribLocation(program,'color');
+    const point=gl.getAttribLocation(program,'position'), color=gl.getAttribLocation(program,'color');
     gl.enableVertexAttribArray(point);
     gl.enableVertexAttribArray(color);
-    const uniforms=Object.fromEntries(['viewport','origin','tilt','scale']
+    const uniforms=Object.fromEntries(['viewport','origin','tilt','scale','model','shadowPass','walk','eye','right','pitch','rotor','feet[0]','reflection','mirror','pixels','ambient','fidelity','hinge','glazing','probesReady','environment']
       .map(name=>[name,gl.getUniformLocation(program,name)]));
-    resources={floorBuffer,activeBuffer,point,color,uniforms};
+    resources={program,floorBuffer,activeBuffer,point,color,uniforms,version:0};
+    try{resources.backdrop=fixedViewCache(gl);}catch(error){console.warn('Rendering without cached depth.',error);}
+    const current=resources;
+    current.maxSide=Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE),gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+    const mirror=gl.createTexture(), frame=gl.createFramebuffer(), depth=gl.createRenderbuffer();
+    const mirrorSize=Math.min(1024,current.maxSide);
+    gl.uniform1i(uniforms.mirror,6);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D,mirror);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,mirrorSize,mirrorSize,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.bindRenderbuffer(gl.RENDERBUFFER,depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,mirrorSize,mirrorSize);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,frame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,mirror,0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth);
+    if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE)current.reflection={frame,mirror,size:mirrorSize};
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    gl.activeTexture(gl.TEXTURE0);
+    fetch('/doors.mesh').then(response=>response.arrayBuffer()).then(data=>{
+      if(lost||current!==resources)return;
+      current.doors=uploadDoors(gl,data);
+      current.previousPose=null;
+      canvas.dataset.doors='blender';
+    }).catch(error=>console.warn('Using simple doors.',error));
+    current.environment=gl.createTexture();
+    gl.uniform1i(uniforms.environment,5);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D,current.environment);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+    const atlas=new Image();
+    atlas.onload=()=>{
+      if(lost||current!==resources)return;
+      gl.activeTexture(gl.TEXTURE5);
+      gl.bindTexture(gl.TEXTURE_2D,current.environment);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,atlas);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.activeTexture(gl.TEXTURE0);
+      current.probesReady=true;
+      canvas.dataset.probes='ready';
+      current.previousPose=null;
+      current.version++;
+    };
+    atlas.src='/environment.jpg';
+    current.ambient=gl.createTexture();
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D,current.ambient);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.LUMINANCE_ALPHA,1,1,0,gl.LUMINANCE_ALPHA,gl.UNSIGNED_BYTE,new Uint8Array(2));
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    gl.uniform1i(uniforms.ambient,7);
+    gl.activeTexture(gl.TEXTURE0);
+    fetch('/lighting.bin').then(r=>r.arrayBuffer()).then(data=>{
+      if(lost||resources!==current||data.byteLength!==1024*1280*2)return;
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_2D,current.ambient);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.LUMINANCE_ALPHA,1024,1280,0,gl.LUMINANCE_ALPHA,gl.UNSIGNED_BYTE,new Uint8Array(data));
+      gl.activeTexture(gl.TEXTURE0);
+      current.version++;
+      current.previousPose=null;
+    }).catch(()=>{});
+    loadActors(gl,compile,rgb,()=>{current.previousPose=null;}).then(actors=>{
+      if(lost||resources!==current)return;
+      current.actors=actors;
+      current.previousPose=null;
+      canvas.dataset.actors='ready';
+    }).catch(error=>{if(!gl.isContextLost())console.warn('Using simple avatars.',error);});
+    const surfaces=[
+      ['oak','oak_veneer_01',150], ['walnut','wood_table_001',74],
+      ['leather','brown_leather',89], ['parquet','rectangular_parquet',99],
+    ];
+    if(detail){
+      gl.uniform1i(gl.getUniformLocation(program,'desktop'),12);
+      gl.activeTexture(gl.TEXTURE12);
+      gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,laptopDisplay());
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    }
+    let remaining=surfaces.length;
+    function loadSurface(name,path,unit,initial,packed){
+      const texture=gl.createTexture();
+      gl.uniform1i(gl.getUniformLocation(program,name),unit);
+      gl.activeTexture(gl.TEXTURE0+unit);
+      gl.bindTexture(gl.TEXTURE_2D,texture);
+      const neutral=new Uint8Array([...initial,255]);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,neutral);
+      const image=new Image();
+      image.onload=()=>{
+        if(lost||current!==resources)return;
+        gl.activeTexture(gl.TEXTURE0+unit);
+        gl.bindTexture(gl.TEXTURE_2D,texture);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+        if(packed&&--remaining===0)canvas.dataset.detail='ready';
+        const ext=gl.getExtension('EXT_texture_filter_anisotropic');
+        if(ext)gl.texParameterf(gl.TEXTURE_2D,ext.TEXTURE_MAX_ANISOTROPY_EXT,Math.min(8,gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+        gl.activeTexture(gl.TEXTURE0);
+        current.previousPose=null;
+        current.version++;
+      };
+      image.src=path;
+    }
+    surfaces.forEach(([name,file,level],index)=>{
+      loadSurface(name,'/materials/'+file+'.jpg',index+1,[level,level,level],false);
+      if(detail)loadSurface(name+'Detail','/detail/'+file+'.jpg',8+index,[128,128,122],true);
+    });
+    gl.activeTexture(gl.TEXTURE0);
+    if(modelData) uploadOffice();
   }
-  try {initialize();} catch {return null;}
+
+  // The Blender export is static. Compute its shadow map just once per upload.
+  function uploadOffice(){
+    const {floorBuffer,uniforms}=resources;
+    const side=Math.min(2048,gl.getParameter(gl.MAX_TEXTURE_SIZE),gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+    const texture=gl.createTexture(), depth=gl.createRenderbuffer(), target=gl.createFramebuffer();
+    gl.bindTexture(gl.TEXTURE_2D,texture);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,side,side,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.bindRenderbuffer(gl.RENDERBUFFER,depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,side,side);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,target);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth);
+    if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE){
+      gl.bindBuffer(gl.ARRAY_BUFFER,floorBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER,modelData,gl.STATIC_DRAW);
+      gl.bindTexture(gl.TEXTURE_2D,null);
+      gl.viewport(0,0,side,side);
+      gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+      gl.uniform1i(uniforms.shadowPass,1);
+      resources.count=modelData.byteLength/10;
+      resources.blocks=officeBlocks(modelData);
+      draw(floorBuffer,resources.count,true);
+      gl.uniform1i(uniforms.shadowPass,0);
+      canvas.dataset.scene='blender';
+      overlay.dispatchEvent(new Event('office-ready'));
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    gl.deleteFramebuffer(target);
+    gl.deleteRenderbuffer(depth);
+    gl.bindTexture(gl.TEXTURE_2D,texture);
+  }
+
+  function draw(buffer,count,model=false,visibleBlock,start=0){
+    const {point,color,uniforms}=resources;
+    gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+    gl.uniform1i(uniforms.model,model?1:0);
+    gl.vertexAttribPointer(point,3,model?gl.SHORT:gl.FLOAT,false,model?10:24,0);
+    gl.vertexAttribPointer(color,model?4:3,model?gl.UNSIGNED_BYTE:gl.FLOAT,model,model?10:24,model?6:12);
+    if(!visibleBlock){
+      gl.drawArrays(gl.TRIANGLES,start,count);
+      return;
+    }
+    let first=-1;
+    for(const block of resources.blocks){
+      if(visibleBlock(block)){
+        if(first<0)first=block.start;
+      }else if(first>=0){
+        gl.drawArrays(gl.TRIANGLES,first,block.start-first);
+        first=-1;
+      }
+    }
+    if(first>=0)gl.drawArrays(gl.TRIANGLES,first,count-first);
+  }
+  try {initialize();} catch(error){console.warn('Cannot initialize WebGL.',error);return null;}
+  fetch('/office.mesh').then(async response=>{
+    if(!response.ok) throw new Error('Office model unavailable');
+    const data=await response.arrayBuffer();
+    if(data.byteLength<34||(data.byteLength-4)%30||new DataView(data).getUint32(0)!==0x4d583033){
+      throw new Error('Invalid office model');
+    }
+    modelData=new Uint8Array(data,4);
+    if(!lost) uploadOffice();
+  }).catch(error=>console.warn('Using the built-in office.',error));
   canvas.addEventListener('webglcontextlost',event=>{
     event.preventDefault();
     lost=true;
     canvas.hidden=true;
+    overlay.dispatchEvent(new Event('office-lost'));
   });
   canvas.addEventListener('webglcontextrestored',()=>{
     try{
       initialize();
       lost=false;
       canvas.hidden=false;
-    }catch{
+    }catch(error){
+      console.warn('Could not restore graphics.',error);
       lost=true;
     }
   });
@@ -739,7 +1464,10 @@ export function createOfficeRenderer(overlay) {
     if(lost) return null;
     const {clientWidth:width,clientHeight:height}=overlay;
     if(!width||!height) return null;
-    const density=Math.min(2,window.devicePixelRatio||1);
+    const ultra=fidelity==='ultra';
+    const limit=ultra?8294400:fidelity==='balanced'?1150000:4608000;
+    const density=Math.min(ultra?2:fidelity==='high'?Math.max(1.25,window.devicePixelRatio):1,
+      2,Math.sqrt(limit/(width*height)),resources.maxSide/Math.max(width,height));
     const w=Math.round(width*density), h=Math.round(height*density);
     for(const surface of [canvas,overlay]){
       if(surface.width!==w||surface.height!==h){
@@ -749,9 +1477,15 @@ export function createOfficeRenderer(overlay) {
     }
     const elapsed=lastDraw===undefined?0:Math.min(.1,(now-lastDraw)/1000);
     lastDraw=now;
-    camera=reducedMotion.matches?targetCamera:camera+(targetCamera-camera)*Math.min(1,elapsed*9);
+    const smooth=reducedMotion.matches||!elapsed?1:1-Math.exp(-elapsed*28);
+    yaw+=smooth*(targetYaw-yaw);
+    pitch+=smooth*(targetPitch-pitch);
+    if(Math.abs(targetYaw-yaw)<.0001)yaw=targetYaw;
+    if(Math.abs(targetPitch-pitch)<.0001)pitch=targetPitch;
+    camera=reducedMotion.matches||Math.abs(targetCamera-camera)<.0001
+      ?targetCamera:camera+(targetCamera-camera)*Math.min(1,elapsed*9);
     const cos=Math.cos(camera), sin=Math.sin(camera);
-    const top=10*cos-26*sin, bottom=698*cos;
+    const top=10*cos-(resources.count?94:26)*sin, bottom=698*cos;
     const scale=Math.min(width/496,height/(bottom-top))*zoom;
     const focus=players.find(player=>player.id===localId);
     const center=(point,span,lo,hi)=>{
@@ -760,49 +1494,248 @@ export function createOfficeRenderer(overlay) {
     };
     const x=width/2-center(focus?.x??288,width,40,536)*scale;
     const y=height/2-center((focus?.y??354)*cos,height,top,bottom)*scale;
-    const project=(px,py,z=0)=>[x+px*scale,y+(py*cos-z*sin)*scale];
+    const entry=localId==='preview'&&Boolean(resources.count);
+    const walk=(walking||entry)&&Boolean(resources.count)&&Boolean(focus);
+    const clock=Date.now();
+    const detailed=resources.actors&&resources.count;
+    const coffee=focus?.effect?.text==='☕'&&focus.effect.until>clock&&!focus.moving;
+    const close=walk&&detailed&&(coffee||focus.seat);
+    let ex=focus?.x??0, ey=focus?.y??0, eye=47, angle=yaw, viewPitch=pitch;
+    let focal=Math.max(width*.47,height*.67);
+    if(close){
+      const turn=coffee?Math.PI/2:facingAngle[focus.dir];
+      const cosA=Math.cos(turn), sinA=Math.sin(turn);
+      // Frame the opposite side of the cup, leaving the rim visible.
+      const offset=coffee?-31:33, ahead=coffee?10:27;
+      ex=(coffee?473.79:ex)+cosA*offset+sinA*ahead;
+      ey=(coffee?524.71:ey)+sinA*offset-cosA*ahead;
+      eye=coffee?43:39;
+      angle=turn-Math.PI/2-Math.atan2(ahead-(coffee?6:11),offset);
+      viewPitch=coffee?-.12:-.22;
+      focal=Math.max(width*(coffee?.55:.76),height*.66);
+    }
+    if(entry){
+      const narrow=width<=720&&height>=690;
+      ex=narrow?255:232;ey=377;eye=narrow?40:37;angle=0;viewPitch=narrow?-.39:-.098;
+      focal=narrow?height*.675:Math.min(width*1.13,height*1.09);
+    }
+    const leaves=doors.flatMap((_,i)=>doorLeaves(i,doorAngles[i]));
+    const rx=Math.cos(angle), ry=Math.sin(angle);
+    let showSelf=close||entry;
+    if(walk&&!entry&&follow&&!close&&detailed){
+      // Pull the camera in before it crosses a solid partition.
+      let room=56;
+      for(let d=2;d<=56;d+=2){
+        const a=ex-d*ry,b=ey+d*rx;
+        if(b>724||walls.some(([x,y,w,h])=>a>x-3&&a<x+w+3&&b>y-3&&b<y+h+3)||
+          leaves.some(leaf=>nearLeaf(leaf,a,b,3))){
+          room=d-2;
+          break;
+        }
+      }
+      armLength=Math.min(room,armLength+(room-armLength)*(reducedMotion.matches?1:1-Math.exp(-elapsed*7)));
+      if(armLength>17){
+        showSelf=true;
+        ex-=ry*armLength;
+        ey+=rx*armLength;
+        eye=53+armLength*.1;
+        viewPitch=Math.max(-1.22,Math.min(.42,pitch-.23));
+        focal=Math.max(width*.45,height*.75);
+      }
+    }
+    if(walk&&!showSelf&&!reducedMotion.matches){
+      const step=priorPosition?Math.hypot(ex-priorPosition[0],ey-priorPosition[1]):0;
+      priorPosition=[ex,ey];
+      stridePhase+=Math.min(step,9)*2*Math.PI/(focus.walking?43:79);
+      sway+=((focus.moving?1:0)-sway)*(1-Math.exp(-elapsed*11));
+      if(sway<.001)sway=0;
+      ex+=.22*rx*sway*Math.sin(stridePhase);
+      ey+=.22*ry*sway*Math.sin(stridePhase);
+      eye+=.36*sway*Math.cos(stridePhase*2);
+    }
+    function project(px,py,z=0){
+      if(!walk)return [x+px*scale,y+(py*cos-z*sin)*scale];
+      const dx=px-ex, dy=py-ey, dz=z-eye;
+      const ahead=dx*ry-dy*rx;
+      const depth=ahead*Math.cos(viewPitch)+dz*Math.sin(viewPitch);
+      if(depth<=1)return [-10000,-10000];
+      return [width/2+focal*(dx*rx+dy*ry)/depth,
+        height/2-focal*(dz*Math.cos(viewPitch)-ahead*Math.sin(viewPitch))/depth];
+    }
     const avatarAnchor=(px,py,lift=0)=>{
-      const [left,foot]=project(px,py,14);
+      if(walk){
+        if(px===focus.x&&py===focus.y)return [width*.5,height*.8-lift];
+        const remote=players.find(p=>p.x===px&&p.y===py);
+        const [left,head]=project(px,py,detailed?(remote?.seat?47:57):(remote?.seat?44:39));
+        return [left,head+16-lift];
+      }
+      const [left,foot]=project(px,py,detailed?39:resources.count?27:14);
       return [left,foot-lift*scale*.48];
     };
 
-    gl.viewport(0,0,w,h);
-    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-    const {floorBuffer,activeBuffer,point,color,uniforms}=resources;
-    gl.uniform2f(uniforms.viewport,width,height);
-    gl.uniform2f(uniforms.origin,x,y);
-    gl.uniform2f(uniforms.tilt,cos,sin);
-    gl.uniform1f(uniforms.scale,scale);
-    function draw(buffer,count){
-      gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
-      gl.vertexAttribPointer(point,3,gl.FLOAT,false,24,0);
-      gl.vertexAttribPointer(color,3,gl.FLOAT,false,24,12);
-      gl.drawArrays(gl.TRIANGLES,0,count);
-    }
-    draw(floorBuffer,glData.length/6);
-
-    active.vertices.length=0;
-    makeDoors(active,doorAngles,meetingLocked,bathroomLocked);
-    const target=focus&&nearPlayer(focus,players);
-    const clock=Date.now();
+    // Keep the composited WebGL frame while everyone is still. The overlay continues
+    // to update independently for chat, calls, availability and energy.
+    const pose=[fidelity,follow,ex,ey,w,h,width,height,x,y,scale,camera,walk,angle,viewPitch,eye,resources.count,localId,
+      meetingLocked,bathroomLocked,...doorAngles];
+    let animate=false;
     for(const p of players){
       const effect=p.effect?.until>clock?p.effect.text:null;
-      makePlayer(active,p,reducedMotion.matches?0:now,p.id===localId?'#8bcda6':p.id===target?.id?'#e9c687':null,effect);
+      pose.push(p.id,p.x.toFixed(2),p.y.toFixed(2),p.dir,p.color,p.denim,p.complexion,p.character,p.hair,p.shoes,p.pattern,p.fit,p.eyewear,p.room,p.moving,p.seat,p.working,effect);
+      if(p.moving||p.working||effect)animate=true;
     }
-    const vertices=new Float32Array(active.vertices);
-    gl.bindBuffer(gl.ARRAY_BUFFER,activeBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.DYNAMIC_DRAW);
-    draw(activeBuffer,vertices.length/6);
+    if(detailed&&!reducedMotion.matches&&walk&&(players.some(p=>p.id!==localId&&p.room===focus.room)||close))pose.push(Math.floor(now/65));
+    if(walk&&!reducedMotion.matches&&['one','two'].includes(focus.room))pose.push(Math.floor(now/41));
+    const key=pose.join('|');
+    if(resources.actors&&animate)resources.settleUntil=now+650;
+    if(animate||key!==resources.previousPose||now<resources.settleUntil){
+      drawScene();
+      resources.previousPose=key;
+    }
+    function drawScene(){
+      gl.viewport(0,0,w,h);
+      gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+      const {floorBuffer,activeBuffer,uniforms}=resources;
+      gl.uniform2f(uniforms.viewport,width,height);
+      gl.uniform2f(uniforms.origin,x,y);
+      gl.uniform2f(uniforms.tilt,cos,sin);
+      gl.uniform1i(uniforms.walk,walk?1:0);
+      gl.uniform3f(uniforms.eye,ex,ey,eye);
+      gl.uniform2f(uniforms.right,rx,ry);
+      gl.uniform1f(uniforms.pitch,viewPitch);
+      gl.uniform1f(uniforms.scale,walk?focal:scale);
+      gl.uniform1f(uniforms.rotor,reducedMotion.matches?0:(now%500)*.01256637);
+      gl.uniform2f(uniforms.pixels,w,h);
+      gl.uniform1f(uniforms.fidelity,ultra?2:fidelity==='balanced'?0:1);
+      gl.uniform1i(uniforms.probesReady,resources.probesReady?1:0);
+      function ambient(){
+        gl.activeTexture(gl.TEXTURE5);
+        gl.bindTexture(gl.TEXTURE_2D,resources.environment);
+        gl.activeTexture(gl.TEXTURE7);
+        gl.bindTexture(gl.TEXTURE_2D,resources.ambient);
+        gl.activeTexture(gl.TEXTURE0);
+      }
+      ambient();
+      const feet=new Float32Array(8).fill(-100);
+      players.slice(0,4).forEach((p,i)=>feet.set([p.x,p.y],i*2));
+      gl.uniform2fv(uniforms['feet[0]'],feet);
+      function doorPass(glass){
+        const {buffer,parts,partitions,partitionStart}=resources.doors;
+        gl.uniform1i(uniforms.glazing,glass?1:0);
+        if(glass)draw(buffer,partitions,true,null,partitionStart);
+        for(const [i,{hx,hy,rotation}] of leaves.entries()){
+          const part=parts[2*i+Number(glass)];
+          if(!part.count)continue;
+          gl.uniform4f(uniforms.hinge,hx,hy,Math.cos(rotation),Math.sin(rotation));
+          draw(buffer,part.count,true,null,part.start);
+        }
+        gl.uniform4f(uniforms.hinge,0,0,1,0);
+        gl.uniform1i(uniforms.glazing,0);
+      }
+      const mirror=resources.reflection;
+      if(mirror&&walk&&focus.room==='toilet'&&ry<.2){
+        gl.activeTexture(gl.TEXTURE6);
+        gl.bindTexture(gl.TEXTURE_2D,null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,mirror.frame);
+        gl.viewport(0,0,mirror.size,mirror.size);
+        gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+        gl.uniform1i(uniforms.reflection,1);
+        gl.uniform3f(uniforms.eye,886.62-ex,ey,eye);
+        gl.uniform2f(uniforms.right,rx,-ry);
+        draw(floorBuffer,resources.count,true);
+        if(resources.doors)doorPass(false);
+        if(detailed){
+          resources.actors(players,{walk,viewport:[width,height],origin:[x,y],tilt:[cos,sin],
+            right:[rx,-ry],eye:[886.62-ex,ey,eye],pitch:viewPitch,scale:focal},now,clock,reducedMotion.matches);
+          gl.useProgram(resources.program);
+          gl.enableVertexAttribArray(resources.point);
+          gl.enableVertexAttribArray(resources.color);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+        gl.activeTexture(gl.TEXTURE6);
+        gl.bindTexture(gl.TEXTURE_2D,mirror.mirror);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.viewport(0,0,w,h);
+        gl.uniform1i(uniforms.reflection,0);
+        ambient();
+        gl.uniform3f(uniforms.eye,ex,ey,eye);
+        gl.uniform2f(uniforms.right,rx,ry);
+      }
+      const halfWidth=width/(2*focal);
+      const clipBlock=block=>{
+        if(!walk)return !block.hidden;
+        const dx=block.x-ex, dy=block.y-ey;
+        const depth=dx*ry-dy*rx, side=Math.abs(dx*rx+dy*ry);
+        const front=(depth+block.radius)*Math.cos(viewPitch)+60*Math.abs(Math.sin(viewPitch));
+        return front>0&&side<=front*halfWidth+block.radius;
+      };
+      const building=()=>draw(floorBuffer,resources.count||glData.length/6,Boolean(resources.count),resources.count&&clipBlock);
+      const fixed=walk?(close||entry||(!focus.moving&&!sway&&yaw===targetYaw&&pitch===targetPitch&&
+        !['toilet','one','two'].includes(focus.room))):camera===targetCamera&&zoom===1;
+      const enhance=walk&&ultra;
+      if((fixed||enhance)&&resources.count&&resources.backdrop){
+        resources.backdrop(resources,{w,h,width,height,scale:walk?focal:scale,x,y,cos,sin,feet,enhance,live:!fixed,budget:limit,
+          walk,eye:[ex,ey,eye],right:[rx,ry],pitch:viewPitch},building);
+      }else building();
+
+      ambient();
+      active.vertices.length=0;
+      if(walk&&resources.doors)doorPass(false);
+      else simpleDoors(active,leaves,meetingLocked,bathroomLocked,walk);
+      if(detailed&&players.some(p=>p.effect?.text==='☕'&&p.effect.until-clock>4460&&p.effect.until-clock<5130)){
+        active.round(486.93,529.51,32.77,.082,.082,1.91,'#82421c',bevel,8);
+      }
+      const target=focus&&nearPlayer(focus,players);
+      for(const p of players){
+        const effect=p.effect?.until>clock?p.effect.text:null;
+        if(detailed){
+          if(p.working)addLaptop(active,p);
+          continue;
+        }
+        if(walk&&p.id===localId)continue;
+        const start=active.vertices.length;
+        makePlayer(active,p,reducedMotion.matches?0:now,p.id===localId?'#8bcda6':p.id===target?.id?'#e9c687':null,effect);
+        // Match the Blender seat height while keeping the server's ground coordinates.
+        if(resources.count){
+          for(let i=start+2;i<active.vertices.length;i+=6){
+            active.vertices[i]=active.vertices[i]*1.52+(p.seat?4:0);
+          }
+        }
+      }
+      const vertices=new Float32Array(active.vertices);
+      gl.bindBuffer(gl.ARRAY_BUFFER,activeBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.DYNAMIC_DRAW);
+      draw(activeBuffer,vertices.length/6);
+      if(detailed){
+        resources.actors(players,{walk,viewport:[width,height],origin:[x,y],tilt:[cos,sin],
+          right:[rx,ry],eye:[ex,ey,eye],pitch:viewPitch,scale:walk?focal:scale},
+          now,clock,reducedMotion.matches,walk&&!showSelf?localId:null);
+        gl.useProgram(resources.program);
+        gl.enableVertexAttribArray(resources.point);
+        gl.enableVertexAttribArray(resources.color);
+      }
+      if(walk&&resources.doors){
+        // The pane must blend over the avatar behind it, without covering
+        // hardware or people in front of it.
+        ambient();
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        doorPass(true);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      }
+    }
 
     const c=visible;
     c.setTransform(density,0,0,density,0,0);
     c.clearRect(0,0,width,height);
+    const labelScale=walk?1.25:Math.min(scale,2);
     const place=(cx,cy)=>{
       c.save();
       c.translate(cx,cy);
-      c.scale(scale,scale);
+      c.scale(labelScale,labelScale);
     };
-    for(const room of rooms){
+    for(const room of walk?[]:rooms){
       place(...project(...room.label));
       roomSign(c,room);
       c.restore();
@@ -817,6 +1750,7 @@ export function createOfficeRenderer(overlay) {
       c.restore();
     }
     for(const p of [...players].sort((a,b)=>a.y-b.y)){
+      if(walk&&(p.id===localId||p.room!==focus.room))continue;
       place(...avatarAnchor(p.x,p.y,34));
       c.font='600 10px system-ui';c.textAlign='center';c.textBaseline='middle';
       const tagWidth=c.measureText(p.name).width+12;
@@ -835,8 +1769,23 @@ export function createOfficeRenderer(overlay) {
       }
       c.restore();
     }
-    return {width,height,scale,avatarAnchor};
+    return {width,height,scale:walk?2:scale,avatarAnchor};
   }
 
-  return {render, setOverhead(value){targetCamera=value?0:defaultTilt;}};
+  return {
+    render,
+    setFollow(value){follow=value;armLength=56;resources.previousPose=null;},
+    setQuality(value){fidelity=value;resources.version++;resources.previousPose=null;},
+    setOverhead(value){targetCamera=value?0:defaultTilt;},
+    setWalking(value){walking=value; targetYaw=yaw=0; targetPitch=pitch=-.13; priorPosition=null;},
+    look(dx,dy){
+      targetYaw+=dx*.005;
+      targetPitch=Math.max(-1.1,Math.min(.85,targetPitch-dy*.005));
+    },
+    direction(dx,dy){
+      if(!walking||(!dx&&!dy))return {dx,dy};
+      const angle=yaw+Math.atan2(dy,dx);
+      return {dx:Math.round(Math.cos(angle)*10000)/10000,dy:Math.round(Math.sin(angle)*10000)/10000};
+    },
+  };
 }
