@@ -18,6 +18,21 @@ const interact=$('interact'), wave=$('wave'), status=$('status'), board=$('board
 const composer=$('chat-form'), chatToggle=$('chat-toggle'), leave=$('leave');
 const hud=$('hud'), menu=$('menu'), bubbleLayer=$('bubbles');
 const bubbles=new Map();
+let boardView=null;
+function displayBoard(view){
+  boardView=view;
+  const draft=view?.draft;
+  for(const target of [$('board-preview'),$('board-peer')]){
+    const inEditor=target.id==='board-peer';
+    target.hidden=!draft||draft.sender===player?.id||view.room!==player?.room||
+      (inEditor?(!board.open||activeBoard?.id!==view.board):board.open);
+    if(target.hidden){target.replaceChildren();continue;}
+    const message=elem('p',draft.text||'Clearing the board…');
+    message.dir='auto';
+    target.replaceChildren(elem('strong',draft.name+' is writing on the whiteboard'),message);
+    message.scrollTop=message.scrollHeight;
+  }
+}
 function readPreference(key) {
   try { return localStorage.getItem('mentrex.'+key); } catch { return null; }
 }
@@ -41,14 +56,63 @@ const doorTargets=doors.map(()=>0), doorMotion=doors.map(()=>0), doorAngles=door
 const quality=$('quality');
 const requestedQuality=new URLSearchParams(location.search).get('quality');
 const savedQuality=readPreference('quality');
-const qualities=['balanced','high','ultra'];
+const qualities=['balanced','high','ultra','cycles'];
 if(qualities.includes(requestedQuality))quality.value=requestedQuality;
 else if(qualities.includes(savedQuality))quality.value=savedQuality;
-else if(matchMedia('(min-width: 960px) and (pointer: fine)').matches)quality.value='ultra';
+const exposure=$('exposure'),samples=$('samples'),textures=$('source-size');
+const renderingControls=[exposure,samples,$('resolution'),$('bounces'),$('aperture'),$('focus-distance'),textures];
+let paused=false;
+function restoreSetting(input){
+  const value=readPreference(input.id);
+  if(value===null)return;
+  if(input.options?[...input.options].some(o=>o.value===value):Number.isFinite(+value))input.value=value;
+}
+renderingControls.forEach(restoreSetting);
+function updateRendering(){
+  const cycles=quality.value==='cycles';
+  $('sampling').hidden=quality.value!=='ultra'&&!cycles;
+  $('lens').hidden=!cycles;
+  $('ev').textContent=exposure.value+' EV';
+  $('cycles-toggle').textContent=paused?'Resume Cycles':'Pause Cycles';
+  officeRenderer?.setLighting(+exposure.value,+samples.value,{
+    bounces:+$('bounces').value,resolution:+$('resolution').value,textures:textures.value,
+    aperture:+$('aperture').value,focus:Math.max(.2,Math.min(30,+$('focus-distance').value||3)),paused,
+  });
+}
+for(const input of renderingControls)input.addEventListener(input===exposure?'input':'change',()=>{
+  savePreference(input.id,input.value);
+  updateRendering();
+});
+$('cycles-toggle').onclick=()=>{paused=!paused;updateRendering();};
+map.addEventListener('sampling',event=>{$('progress').textContent=event.detail;});
+map.addEventListener('graphics-info',event=>{$('gpu-info').textContent=event.detail;});
+map.addEventListener('texture-state',event=>{$('texture-state').textContent=event.detail;});
+async function updateGPU(){
+  if(!menu.open||document.hidden)return;
+  const info=await fetch('/gpu-memory',{cache:'no-store'}).then(r=>r.json()).catch(()=>null);
+  $('gpu-usage').textContent=info?'System GPU · '+(info.total-info.free)+' / '+info.total+' MiB used':'';
+}
+menu.addEventListener('toggle',updateGPU);
+setInterval(updateGPU,6000);
 quality.onchange=()=>{
+  paused=false;
+  updateRendering();
   officeRenderer?.setQuality(quality.value);
   savePreference('quality',quality.value);
 };
+function configureSources(caps){
+  quality.querySelector('[value=cycles]').disabled=!caps.cycles;
+  if(quality.value==='cycles'&&!caps.cycles){
+    quality.value='ultra';
+    $('texture-state').textContent='Cycles is unavailable on this server.';
+  }
+  for(const size of caps.textures)textures.add(new Option(size.toUpperCase()+' · Original scans',size));
+  restoreSetting(textures);
+  updateRendering();
+  officeRenderer?.setQuality(quality.value);
+}
+fetch('/render-capabilities').then(r=>r.json()).catch(()=>({cycles:false,textures:[]})).then(configureSources);
+updateRendering();
 officeRenderer?.setQuality(quality.value);
 let chosen=isTint(savedColor)?savedColor:colors[0], player=null, players=[], token, events, online=false, seq=0, activeBoard, toastTimer;
 
@@ -461,7 +525,7 @@ function frame(now){
         if(walking&&now-sentAt>70&&sentDirection&&Math.hypot(dx-sentDirection.dx,dy-sentDirection.dy)>.025)sendDirection();
       }
     }
-    if(next.seat&&Math.hypot(p.x-next.x,p.y-next.y)<.02){next.x=p.x;next.y=p.y;}
+    if((next.seat||!next.moving)&&Math.hypot(p.x-next.x,p.y-next.y)<.02){next.x=p.x;next.y=p.y;}
     if(p.id===player.id&&next.moving&&now-lastFootstep>(running?305:485)){
       lastFootstep=now;
       sound('step');
@@ -494,7 +558,9 @@ function frame(now){
     doorAngles[index]=Math.sign(doorMotion[index])*fraction*fraction*(3-2*fraction);
   }
   const localId=player?.id||preview.id;
-  const scene={meetingLocked:Boolean(meetingRoom.lockOwner),bathroomLocked,doorAngles};
+  const notes=boardView?.room===player?.room?boardView:null;
+  const boardText=board.open&&activeBoard?.id===notes?.board?$('board-text').value:notes?.draft?.text??notes?.saved;
+  const scene={meetingLocked:Boolean(meetingRoom.lockOwner),bathroomLocked,doorAngles,boardText};
   frameView=officeRenderer?.render(drawn,localId,now,zoom,scene)??paint(map,drawn,localId,now,zoom,scene);
   if(frameView){
     const cameraTops=meeting.placeCameras(frameView,sprites);
@@ -521,6 +587,7 @@ function connect(session){
     player=current;
     bathroomLocked=players.some(person=>person.room==='toilet');
     if(roomChanged&&board.open) board.close();
+    if(roomChanged)displayBoard(boardView?.room===player.room?boardView:null);
     if(roomChanged) syncMeeting();
     if($('energy').value!==player.energy){
       $('energy').value=player.energy;
@@ -568,15 +635,18 @@ function connect(session){
     if(message.sender!==player?.id) sound('message');
   });
   stream.addEventListener('notice',event=>toast(JSON.parse(event.data).text));
+  stream.addEventListener('board-view',event=>displayBoard(JSON.parse(event.data)));
   stream.addEventListener('board',event=>{
     const revision=JSON.parse(event.data);
-    if(board.open&&activeBoard?.id===revision.board&&revision.text!==activeBoard.previous){
+    if(board.open&&revision.sender!==player?.id&&activeBoard?.id===revision.board&&revision.text!==activeBoard.previous){
       $('board-error').textContent='The board changed. Reopen it to see the latest notes.';
     }
   });
   stream.addEventListener('error',()=>{
     release();
     setOnline(false,'Reconnecting');
+    displayBoard(null);
+    if(board.open)$('board-error').textContent='Live preview paused. Reopen the board after reconnecting to share drafts.';
     huddle=null;
     showInvitation(null);
     closeAvatarMenu();
@@ -609,6 +679,8 @@ function resetOffice(message='') {
   if(walking)switchView(false);
   events?.close();
   events=null;
+  if(board.open)board.close();
+  displayBoard(null);
   held.clear();
   sprites.clear();
   bubbles.clear();
@@ -713,12 +785,13 @@ async function interactWithOffice(){
     if(info.notice)toast(info.notice);
     if(info.board){
       release();
-      activeBoard={id:info.board,previous:info.text};
+      activeBoard={id:info.board,edit:info.edit,previous:info.text,seq:0};
       $('board-text').value=info.text;
       updateBoardCount();
       $('board-room').textContent=roomName(player.room);
       $('board-error').textContent='';
       board.showModal();
+      displayBoard(boardView);
     }
   }catch(error){toast(error.message);}
 }
@@ -751,14 +824,40 @@ function updateBoardCount(){
   const notes=$('board-text');
   $('board-count').textContent=notes.value.length+' / '+notes.maxLength;
 }
-$('board-text').addEventListener('input',updateBoardCount);
+$('board-text').addEventListener('input',()=>{
+  updateBoardCount();
+  const editor=activeBoard;
+  if(!editor||editor.pending)return;
+  // Send the latest value at most ten times a second, even while typing continuously.
+  editor.pending=setTimeout(async()=>{
+    editor.pending=null;
+    if(!board.open||activeBoard!==editor||!online)return;
+    try{
+      await action('board-preview',{board:editor.id,edit:editor.edit,seq:++editor.seq,text:$('board-text').value});
+    }catch(error){
+      if(board.open&&activeBoard===editor)$('board-error').textContent=error.message;
+    }
+  },100);
+});
+board.addEventListener('close',()=>{
+  const editor=activeBoard;
+  activeBoard=null;
+  clearTimeout(editor?.pending);
+  if(editor&&online&&!editor.saved)action('board-preview',{board:editor.id,edit:editor.edit,close:true}).catch(()=>{});
+  displayBoard(boardView);
+});
 $('board-close').addEventListener('click',()=>board.close());
 $('board-form').addEventListener('submit',async event=>{
   event.preventDefault();
   const save=event.currentTarget.querySelector('[type=submit]');
   save.disabled=true;
+  const editor=activeBoard;
+  clearTimeout(editor.pending);
+  editor.pending=null;
   try{
-    await action('board',{board:activeBoard.id,text:$('board-text').value,previous:activeBoard.previous});
+    await action('board',{board:editor.id,text:$('board-text').value,previous:editor.previous});
+    if(activeBoard!==editor)return;
+    editor.saved=true;
     board.close();toast('Whiteboard saved');
   }catch(error){$('board-error').textContent=error.message;}
   finally{save.disabled=false;}

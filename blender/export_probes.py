@@ -1,6 +1,8 @@
 """Run with Blender in background on Mentrex.blend. No changes are saved to the scene."""
 import bpy
 import math
+import gzip
+import sys
 import numpy as np
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,21 +32,30 @@ scene.render.resolution_percentage = 100
 width, height = 1024, 512
 scene.render.resolution_x = width
 scene.render.resolution_y = height
-scene.render.image_settings.file_format = 'PNG'
+hdr = '--hdr' in sys.argv
+scene.render.image_settings.file_format = 'OPEN_EXR' if hdr else 'PNG'
 scene.render.image_settings.color_mode = 'RGB'
 positions = [(236,252), (181,578), (352,579), (473,517)]
 pixels = np.empty((4, width*height*4), 'f')
 with TemporaryDirectory() as directory:
     for i, (x,y) in enumerate(positions):
         camera.location = ((x-288)/30,(337-y)/30,1.45)
-        scene.render.filepath = str(Path(directory)/f'{i}.png')
+        scene.render.filepath = str(Path(directory)/(str(i)+('.exr' if hdr else '.png')))
         bpy.ops.render.render(write_still=True)
         image = bpy.data.images.load(scene.render.filepath)
         image.pixels.foreach_get(pixels[3-i])
         bpy.data.images.remove(image)
-# Blender stores the bottom row first. Save the display-referred panoramas once.
-atlas = bpy.data.images.new("Room reflections", width=width, height=4*height)
-atlas.pixels.foreach_set(pixels.ravel())
-atlas.filepath_raw = str(Path(__file__).resolve().parents[1]/'public'/'environment.jpg')
-atlas.file_format = 'JPEG'
-atlas.save()
+public = Path(__file__).resolve().parents[1]/'public'
+if hdr:
+    # Log encoding spans 0..255 in scene-linear radiance. The web shader
+    # decodes this to linear light before applying the Blender view transform.
+    rgb = pixels.reshape(height*4,width,4)[::-1,:,:3]
+    print('HDR range',rgb.min(),rgb.max())
+    encoded = np.rint(np.log2(1+np.clip(rgb,0,255)*16)*(255/12)).astype('u1')
+    (public/'radiance.bin.gz').write_bytes(gzip.compress(encoded.tobytes(),mtime=0))
+else:
+    atlas = bpy.data.images.new("Room reflections", width=width, height=4*height)
+    atlas.pixels.foreach_set(pixels.ravel())
+    atlas.filepath_raw = str(public/'environment.jpg')
+    atlas.file_format = 'JPEG'
+    atlas.save()

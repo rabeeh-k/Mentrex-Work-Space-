@@ -67,7 +67,9 @@ const vertex=`
   }`;
 const fragment=`
   precision highp float;
-  uniform sampler2D albedo, detail;
+  uniform sampler2D albedo, detail, roughMap;
+  uniform bool fullDetail;
+  uniform float ev;
   uniform vec3 shirt, denim, hair, shoes, frameColor;
   uniform float complexion, model, pattern;
   varying vec2 uv;
@@ -121,21 +123,29 @@ const fragment=`
     vec3 bump=texture2D(detail,uv).xyz*2.-1.;
     if(uv.x>=0.)normal=normalize(normal+.48*inv*(tangent*bump.x-bitangent*bump.y));
     #endif
+    // Broad fabric sheen, and a narrower highlight on skin. The source
+    // roughness image is linear data and shares the original body UVs.
+    float roughness=fullDetail&&uv.x>=0.?texture2D(roughMap,uv).r:mix(.7,.47,skin);
     vec3 key=normalize(vec3(-.38,.55,.77));
     vec3 fill=normalize(vec3(.57,-.78,.31));
     float wrap=.18*skin;
     float diff=max(0.,(dot(normal,key)+wrap)/(1.+wrap));
     float back=max(0.,dot(normal,fill));
     float rim=pow(clamp(1.-dot(v,normal),0.,1.),3.);
-    float gloss=pow(max(0.,dot(normal,normalize(key+v))),cup||glasses?48.:28.);
+    float gloss=pow(max(0.,dot(normal,normalize(key+v))),cup||glasses?48.:mix(78.,12.,roughness));
     vec3 light=vec3(.59,.567,.55)+vec3(.57,.507,.45)*diff+.14*normal.z;
     light+=vec3(.146,.176,.216)*back;
     // Warm bounce below the face, cool window fill and broad fabric highlights.
     vec3 lit=base*(light+vec3(.105,.059,.041)*max(0.,-normal.z));
     lit+=vec3(.97,.89,.77)*gloss*(cup||glasses?.45:.026+.069*skin);
     lit+=vec3(.82,.89,1.)*rim*(.032+.11*back+.045*cloth);
+    if(!cup&&!glasses){
+      float velour=pow(max(0.,1.-abs(dot(normal,v))),2.5);
+      lit+=cloth*velour*(.025+.105*diff)*mix(vec3(1.),base,.55);
+      lit+=skin*vec3(.085,.035,.023)*max(0.,dot(-normal,key))*(.6+.4*rim);
+    }
     lit/=1.+max(lit-.81,vec3(0.))*.77;
-    gl_FragColor=vec4(lit,1.);
+    gl_FragColor=vec4(lit*exp2(.45*ev),1.);
   }`;
 
 // The frame and temples use the head joint in the same bind space as the face.
@@ -236,7 +246,7 @@ export async function loadActors(gl,compile,rgb,refresh=()=>{}){
   const extension=gl.getExtension('OES_standard_derivatives')?'#extension GL_OES_standard_derivatives : enable\n':'';
   const program=compile(gl,[[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,extension+fragment]]);
   const u={};
-  for(const name of ['viewport','origin','tilt','right','pitch','eye','scale','walk','placement','shirt','denim','complexion','joints[0]','albedo','detail','model','frameColor','build','hair','shoes','pattern']){
+  for(const name of ['roughMap','fullDetail','ev','viewport','origin','tilt','right','pitch','eye','scale','walk','placement','shirt','denim','complexion','joints[0]','albedo','detail','model','frameColor','build','hair','shoes','pattern']){
     u[name]=gl.getUniformLocation(program,name);
   }
   const loaded=new Map(), fetching=new Map();
@@ -275,8 +285,9 @@ export async function loadActors(gl,compile,rgb,refresh=()=>{}){
   }
   const attribs=['position','normal','texcoord','ids','weights'].map((name,i)=>
     [gl.getAttribLocation(program,name),[3,3,2,4,4][i],[0,12,24,32,48][i]]);
-  function bind(id){
-    const model=loaded.get(id);
+  function bind(id,closeup=false){
+    const model=closeup?full:loaded.get(id);
+    gl.uniform1i(u.fullDetail,closeup);
     gl.bindBuffer(gl.ARRAY_BUFFER,model.buffer);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,model.elements);
     for(const [loc,size,offset] of attribs){
@@ -288,6 +299,39 @@ export async function loadActors(gl,compile,rgb,refresh=()=>{}){
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1f(u.model,characters.indexOf(id));
     return model;
+  }
+  let full,loading;
+  function prepareCloseup(){
+    if(loading||!gl.createVertexArray)return;
+    loading=true;
+    Promise.all(['/avatars/jersey.mesh','/avatars/jersey-rough.bin'].map(async url=>{
+      const response=await fetch(url);
+      if(!response.ok)throw Error('Missing close-up asset');
+      return response.arrayBuffer();
+    })).then(([body,rough])=>{
+      if(gl.isContextLost())return;
+      const header=new DataView(body),count=header.getUint32(8,true),length=header.getUint32(4,true)*16;
+      if(header.getUint32(0)!==0x4d584832||body.byteLength!==12+4*(count+length)||rough.byteLength!==2048**2)
+        throw Error('Invalid close-up character');
+      const buffer=gl.createBuffer(),elements=gl.createBuffer(),extra=spectacles('jersey');
+      gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+      gl.bufferData(gl.ARRAY_BUFFER,length*4+extra.byteLength,gl.STATIC_DRAW);
+      gl.bufferSubData(gl.ARRAY_BUFFER,0,new Float32Array(body,12,length));
+      gl.bufferSubData(gl.ARRAY_BUFFER,length*4,extra);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,elements);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(body,12+length*4,count),gl.STATIC_DRAW);
+      const map=gl.createTexture();
+      gl.activeTexture(gl.TEXTURE2);
+      const previous=gl.getParameter(gl.TEXTURE_BINDING_2D);
+      gl.bindTexture(gl.TEXTURE_2D,map);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,2048,2048,0,gl.RED,gl.UNSIGNED_BYTE,new Uint8Array(rough));
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.bindTexture(gl.TEXTURE_2D,previous);
+      gl.activeTexture(gl.TEXTURE0);
+      full={...loaded.get('jersey'),buffer,elements,count,first:length/16,map};
+      gl.canvas.dataset.closeup='ready';
+      refresh();
+    }).catch(error=>console.warn('Using compact avatar.',error));
   }
   const stride=mesh.bones*8;
   const sample=i=>mesh.frames.subarray(i*stride,(i+1)*stride);
@@ -354,6 +398,7 @@ export async function loadActors(gl,compile,rgb,refresh=()=>{}){
   }
   function draw(players,cam,now,clock,still,skip){
     gl.useProgram(program);
+    gl.uniform1f(u.ev,cam.exposure||0);
     gl.uniform2fv(u.viewport,cam.viewport);
     gl.uniform2fv(u.origin,cam.origin);
     gl.uniform2fv(u.tilt,cam.tilt);
@@ -364,6 +409,16 @@ export async function loadActors(gl,compile,rgb,refresh=()=>{}){
     gl.uniform1i(u.walk,cam.walk);
     gl.uniform1i(u.albedo,5);
     gl.uniform1i(u.detail,7);
+    // Unit 6 is the room mirror, so restore it before the shared renderer resumes.
+    const hasCloseup=full&&cam.walk;
+    let mirror;
+    if(hasCloseup){
+      gl.activeTexture(gl.TEXTURE6);
+      mirror=gl.getParameter(gl.TEXTURE_BINDING_2D);
+      gl.bindTexture(gl.TEXTURE_2D,full.map);
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    gl.uniform1i(u.roughMap,hasCloseup?6:7);
     let holding=false;
     for(const id of actors.keys())if(!players.some(p=>p.id===id))actors.delete(id);
     for(const p of players){
@@ -372,13 +427,17 @@ export async function loadActors(gl,compile,rgb,refresh=()=>{}){
       if(cam.walk&&!cam.preview){
         const dx=a.x-cam.eye[0],dy=a.y-cam.eye[1];
         const depth=dx*cam.right[1]-dy*cam.right[0];
-        if(depth< -25||Math.abs(dx*cam.right[0]+dy*cam.right[1])>
+        // Two people can stand on the same interaction spot. Avoid putting
+        // the camera inside the other player's face or shoulder.
+        if(dx*dx+dy*dy<81||depth< -25||Math.abs(dx*cam.right[0]+dy*cam.right[1])>
           (Math.max(0,depth)+65)*cam.viewport[0]/(2*cam.scale)+26)continue;
       }
       gl.uniform4f(u.placement,a.x,a.y,Math.cos(a.yaw),Math.sin(a.yaw));
       const id=characters.includes(p.character)?p.character:'jersey';
       if(!loaded.has(id)&&!fetching.has(id))prepare(id).catch(error=>console.warn(error.message));
-      const model=bind(loaded.has(id)?id:'jersey');
+      const closeup=cam.walk&&!cam.compact&&id==='jersey'&&Math.hypot(cam.eye[0]-a.x,cam.eye[1]-a.y)<115;
+      if(closeup)prepareCloseup();
+      const model=bind(loaded.has(id)?id:'jersey',Boolean(closeup&&full));
       const tint=value=>value&&value!=='natural'?rgb(value):[-1,-1,-1];
       gl.uniform3fv(u.hair,tint(p.hair));
       gl.uniform3fv(u.shoes,tint(p.shoes));
@@ -388,7 +447,7 @@ export async function loadActors(gl,compile,rgb,refresh=()=>{}){
       gl.uniform3fv(u.denim,rgb(p.denim||'#313e54'));
       gl.uniform1f(u.complexion,p.complexion??1);
       gl.uniform4fv(u['joints[0]'],a.bones);
-      gl.drawElements(gl.TRIANGLES,model.count,gl.UNSIGNED_SHORT,0);
+      gl.drawElements(gl.TRIANGLES,model.count,model===full?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,0);
       if(id!=='tweed'&&p.eyewear&&p.eyewear!=='none'){
         gl.uniform3fv(u.frameColor,rgb(p.eyewear==='gold'?'#d0a557':'#242729'));
         gl.drawArrays(gl.TRIANGLES,model.first,model.extra);
@@ -404,6 +463,11 @@ export async function loadActors(gl,compile,rgb,refresh=()=>{}){
       gl.uniform4f(u.placement,473.79,524.71,0,1);
       gl.uniform4fv(u['joints[0]'],sample(mesh.clips.coffee[0]));
       gl.drawElements(gl.TRIANGLES,mesh.cup,gl.UNSIGNED_SHORT,mesh.count*2);
+    }
+    if(hasCloseup){
+      gl.activeTexture(gl.TEXTURE6);
+      gl.bindTexture(gl.TEXTURE_2D,mirror);
+      gl.activeTexture(gl.TEXTURE0);
     }
     for(const [loc] of attribs)gl.disableVertexAttribArray(loc);
   }

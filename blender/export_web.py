@@ -1,5 +1,5 @@
 """Run in Blender with the Mentrex scene active. Pack the static geometry for WebGL."""
-import bpy, gzip, numpy as np
+import bpy, gzip, json, struct, numpy as np
 from mathutils import Vector
 from pathlib import Path
 
@@ -7,6 +7,34 @@ def export_web(scene, dest, doors_only=False):
     graph=bpy.context.evaluated_depsgraph_get()
     reuse={}
     batches=[]
+    # Keep the compact file usable by WebGL 1. A second stream records the
+    # original loop UVs and contiguous draw ranges for the Three.js scene.
+    finishes=['']
+    face_ids=[]
+    material_ids=[]
+    palette=[]
+    projections=[]
+    mapped=[]
+    swatches={
+        'oak_veneer_01':('oak','ash','teak','honey'),
+        'wood_table_001':('walnut','rosewood'),
+        'brown_leather':('seat','hide'),
+    }
+    library={m:k for k,names in swatches.items() for m in names}
+    def batch(packed,name='',coords=None,light=None,source=None,projection=None):
+        if source not in palette:palette.append(source)
+        material_ids.append(np.full(len(packed)//3,palette.index(source),'u1'))
+        if projection is None:projection=np.zeros((len(packed),2),'f')
+        projections.append(projection.astype('<f2').reshape(-1,3,2))
+        if name not in finishes:finishes.append(name)
+        face_ids.append(np.full(len(packed)//3,finishes.index(name),'u1'))
+        surface=np.zeros((len(packed),3),'<u2')
+        if coords is not None:
+            # Keep shared seam coordinates at 1.0 instead of wrapping to 0.0.
+            surface[:,:2]=np.rint(np.clip(coords,0,1)*65535)
+            surface[:,2]=np.rint(light*50000)
+        mapped.append(surface)
+        batches.append(packed.tobytes())
     # Left and right entrance leaves, passage, kitchen, meeting room, washroom.
     centers=np.array([(155.81,636),(188.19,636),(239,486),(473,486),(278,601),(469,562)])
     leaves=[[[],[]] for _ in centers]
@@ -43,7 +71,7 @@ def export_web(scene, dest, doors_only=False):
             packed=np.empty((len(verts),10),'u1')
             packed[:,:6]=np.rint(xyz*32).astype('<i2').view('u1')
             packed[:,6:]=[68,45,29,0]
-            batches.append(packed.tobytes())
+            batch(packed)
             continue
         ev=ob.evaluated_get(graph)
         if not ev.material_slots:continue
@@ -53,7 +81,7 @@ def export_web(scene, dest, doors_only=False):
         # Replace the raised strokes on laptop displays with one filtered screen.
         if ob.name.startswith('Editor.'):continue
         key=ob.data.as_pointer()
-        scan=layer in ('23','24','26')
+        scan=layer in ('21','23','24','26')
         if key not in reuse:
             mesh=ev.to_mesh()
             mesh.calc_loop_triangles()
@@ -71,6 +99,7 @@ def export_web(scene, dest, doors_only=False):
                 pixels=uv.reshape(-1,2)[idx]
                 slots=np.empty(len(mesh.loop_triangles),'i')
                 mesh.loop_triangles.foreach_get('material_index',slots)
+                reuse[(key,'uv')]=(pixels,slots)
                 tones=np.ones((len(idx),3))
                 for index,slot in enumerate(ev.material_slots):
                     image=diffuse(slot.material)
@@ -98,6 +127,7 @@ def export_web(scene, dest, doors_only=False):
         tone=np.asarray(material.diffuse_color[:3])**(1/2.2)
         lighting=.69+.34*np.maximum(0,n@[-.38,-.46,.8])
         if name in ('light','screen','day','led'):lighting[:]=1.16
+        if ob.name.startswith('Panel backing'):lighting*=.32
         if ob.get('role')=='pot':tone=np.array([.74,.39,.24])
         if ob.get('role')=='leaves':
             tone=np.array([.32,.53,.18])
@@ -109,7 +139,8 @@ def export_web(scene, dest, doors_only=False):
         if scan and (key,'color') in reuse:
             packed[:,6:9]=np.clip(lighting.repeat(3)[:,None]*reuse[key,'color']*255,0,255)
         surface={'teak':1,'honey':1,'oak':1,'ash':1,'rosewood':2,'walnut':2,'seat':3,'hide':3}.get(name,0)
-        axis=np.abs(n).argmax(axis=1).repeat(3) if surface else 0
+        finish=library.get(name,'')
+        axis=np.abs(n).argmax(axis=1).repeat(3) if surface or finish else 0
         if layer=='12':
             surface=4
             axis=3 if name.endswith('1') else 2
@@ -140,8 +171,26 @@ def export_web(scene, dest, doors_only=False):
                 partitions.append(packed.tobytes())
             else:
                 leaves[leaf][int(name=='glass')].append(packed.tobytes())
+        elif scan and (key,'uv') in reuse:
+            coords,slots=reuse[(key,'uv')]
+            for index,slot in enumerate(ev.material_slots):
+                use=(slots==index).repeat(3)
+                if not use.any():continue
+                label=slot.material.name.removesuffix('_pbr')
+                if diffuse(slot.material) is not None:
+                    batch(packed[use],label,coords[use],lighting.repeat(3)[use],slot.material)
+                else:batch(packed[use])
         else:
-            batches.append(packed.tobytes())
+            projected=None
+            if layer=='12' or finish:
+                # Blender box projection uses local position for parquet, and
+                # Geometry.Position in metres for the wood and leather swatches.
+                uvw=verts if layer=='12' else verts@world[:3,:3].T+world[:3,3]
+                dominant=np.abs(n).argmax(axis=1).repeat(3) if layer!='12' else np.full(len(verts),2)
+                projected=np.column_stack([np.where(dominant==0,uvw[:,1],uvw[:,0]),
+                    np.where(dominant==2,uvw[:,1],uvw[:,2])])
+                if layer=='12' and name.endswith('1'):projected=projected[:,::-1]*[-1,1]
+            batch(packed,'rectangular_parquet' if layer=='12' else finish,source=material,projection=projected)
     if doors_only:
         parts=[b''.join(batch) for leaf in leaves for batch in leaf]
         sizes=np.array([len(part)//10 for part in parts],'<u4')
@@ -153,14 +202,54 @@ def export_web(scene, dest, doors_only=False):
     # Group triangles by cutaway visibility and by floor tile. The browser
     # can then skip contiguous spans behind the camera without decoding assets.
     data=np.frombuffer(b''.join(batches),dtype='u1').reshape(-1,3,10).copy()
+    ids=np.concatenate(face_ids)
+    coordinates=np.concatenate(mapped).reshape(-1,3,3)
     if '--bake' in sys.argv:
         from bake_surfaces import shade_surfaces
-        shade_surfaces(data)
+        light=shade_surfaces(data)
+        coordinates[:,:,2]=np.rint(coordinates[:,:,2]*light)
     center=data[:,:,:6].copy().view('<i2').mean(axis=1)
     x,y,z=np.floor(center.T/(32*48)).astype('i')
     hidden=(data[:,0,9]&24)==24
-    order=np.lexsort((z,x,y,hidden))
+    order=np.lexsort((z,x,y,hidden,ids))
     raw=b'MX03'+data[order].tobytes()
+    params=np.zeros((256,3,4),'<f4')
+    for i,mat in enumerate(palette):
+        if mat is None or not mat.node_tree:continue
+        nodes=mat.node_tree.nodes
+        bsdf=next((node for node in nodes if node.type=='BSDF_PRINCIPLED'),None)
+        if bsdf is None:continue
+        def value(key):return bsdf.inputs[key].default_value
+        params[i,0]=[*value('Base Color')[:3],value('Roughness')]
+        params[i,1]=[value('Metallic'),value('Coat Weight'),value('Emission Strength'),
+                     float(any(node.type=='TEX_NOISE' for node in nodes))]
+        for node in nodes:
+            if node.type=='MIX_RGB' and node.blend_type=='MULTIPLY':
+                params[i,0,:3]=node.inputs[1].default_value[:3]
+                params[i,2,0]=node.inputs[0].default_value
+            if node.type=='MATH' and node.operation=='MULTIPLY':params[i,2,1]=node.inputs[1].default_value
+            if node.type=='MATH' and node.operation=='MULTIPLY_ADD':
+                params[i,2,2:]=[node.inputs[1].default_value,node.inputs[2].default_value]
+    ids_by_face=np.concatenate(material_ids)[order]
+    setup=params.tobytes()+ids_by_face.tobytes()+np.concatenate(projections)[order].tobytes()
+    (dest.parent/'principled.bin.gz').write_bytes(gzip.compress(setup,mtime=0))
+    (dest.parent/'palette.json').write_text(json.dumps([m.name if m else None for m in palette]))
+    print('Shader palette',len(palette))
+    ranges=[]
+    payload=[]
+    start=0
+    for index,label in enumerate(finishes):
+        count=int((ids==index).sum())*3
+        uv=coordinates[order[start//3:(start+count)//3]]
+        native=bool(uv[:,:,2].any())
+        ranges.append(dict(name=label,start=start,count=count,native=native))
+        if native:payload.append(uv.tobytes())
+        start+=count
+    header=json.dumps(ranges,separators=(',',':')).encode()
+    header+=b' '*(-len(header)%4)
+    extra=b'MXP1'+struct.pack('<I',len(header))+header+b''.join(payload)
+    (dest.parent/'surfaces.bin.gz').write_bytes(gzip.compress(extra,mtime=0))
+    print('Three.js materials:',ranges)
     dest.write_bytes(gzip.compress(raw,compresslevel=6,mtime=0))
     print('Web mesh:',(len(raw)-4)//30,'triangles,',dest.stat().st_size,'bytes')
 

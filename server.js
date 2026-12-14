@@ -1,6 +1,7 @@
+import { cyclesService, capabilities, textureFile, local, gpuMemory } from './cycles.js';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { appearanceOptions, characters, defaultLook, isTint, approachesDoor, colors, complexions, fabrics, doors, inDoorway, move, nearbyPlayers, nearPlayer, nearSpot, presence, roomAt, spawn, speed, walkSpeed } from './public/office.js';
 
@@ -10,8 +11,26 @@ const files = {
   '/app.js':['app.js','text/javascript'], '/art.js':['art.js','text/javascript'],
   '/office.js':['office.js','text/javascript'],
   '/office.mesh':['office.mesh.gz','application/octet-stream'],
+  '/three.js':['three.js.gz','text/javascript'],
+  '/cycles-view.js':['cycles-view.js','text/javascript'],
+  '/path-trace.js':['path-trace.js','text/javascript'],
+  '/three-office.js':['three-office.js','text/javascript'],
+  '/studio.json':['studio.json','application/json'],
+  ...Object.fromEntries(['surfaces','rays','principled','lightmap','procedural','radiance','view',
+    ...['book_encyclopedia_set_01_cover','coffee-machine_body','coffee-machine_portafilter',
+      'toilet_body','toilet_lid','toilet_seat'].map(name=>'pbr/'+name+'-metal')]
+    .map(name=>['/'+name+'.bin',[name+'.bin.gz','application/octet-stream']])),
+  ...Object.fromEntries([...materials,
+    'potted_plant_02_leaves','potted_plant_02_pot','book_encyclopedia_set_01_cover',
+    'book_encyclopedia_set_01_paper','coffee-machine_portafilter','coffee-machine_body',
+    'toilet_lid','toilet_body','toilet_seat'].flatMap(name=>['','-finish'].map(suffix=>{
+      const file='pbr/'+name+suffix+'.jpg';
+      return ['/'+file,[file,'image/jpeg']];
+    }))),
   '/doors.mesh':['doors.mesh.gz','application/octet-stream'],
   '/environment.jpg':['environment.jpg','image/jpeg'],
+  '/avatars/jersey.mesh':['avatars/jersey.mesh.gz','application/octet-stream'],
+  '/avatars/jersey-rough.bin':['avatars/jersey-rough.bin.gz','application/octet-stream'],
   '/worker.mesh':['worker.mesh.gz','application/octet-stream'],
   '/motion.js':['motion.js','text/javascript'],
   '/lighting.bin':['lighting.bin.gz','application/octet-stream'],
@@ -68,6 +87,7 @@ function validSignal(signal) {
 export function officeServer() {
   const players=new Map(), boards=new Map(), invites=new Map();
   const meetingIce=iceServers();
+  const cycles=cyclesService();
   let lockOwner=null;
   const doorTimers=doors.map(()=>0);
   const openDoors=doors.map(()=>false);
@@ -100,6 +120,27 @@ export function officeServer() {
   const publish=(name,data,filter=()=>true)=>{
     for (const {stream,player} of visible()) if(filter(player)&&!stream.writableNeedDrain) writeEvent(stream,name,data);
   };
+  // Only the current room sees its board. A draft belongs to one editor
+  // session and never replaces saved notes until the regular save succeeds.
+  const dirtyBoards=new Set();
+  let draftOrder=0;
+  function boardView(room){
+    const board=room+'-board';
+    let latest;
+    for(const {edit} of visible()){
+      if(edit?.board===board&&edit.draft&&(!latest||edit.draft.order>latest.order))latest=edit.draft;
+    }
+    return {room,board,saved:boards.get(board)||'',draft:latest||null};
+  }
+  function closeEditor(session){
+    if(session.edit?.draft)dirtyBoards.add(session.player.room);
+    session.edit=null;
+  }
+  function sendBoard(session){
+    if(['one','two','meeting'].includes(session.player.room)){
+      sendTo(session,'board-view',boardView(session.player.room));
+    }
+  }
   const callMember=({player,call})=>({id:player.id,name:player.name,...call});
   const findPlayer=id=>visible().find(session=>session.player.id===id);
   const nearby=(a,b)=>Boolean(b)&&a.player.room!=='toilet'&&nearbyPlayers(a.player,[b.player]).length>0;
@@ -153,6 +194,7 @@ export function officeServer() {
     if(lockOwner===session.player.id) lockOwner=null;
   }
   function removeFromActivities(session) {
+    closeEditor(session);
     endHuddle(session);
     exitMeeting(session);
     invites.delete(session.player.id);
@@ -166,7 +208,9 @@ export function officeServer() {
     const previous=session.player.room;
     const room=roomAt(session.player.x,session.player.y);
     if(room===previous) return;
+    closeEditor(session);
     session.player.room=room;
+    sendBoard(session);
     if(previous==='meeting') exitMeeting(session);
     if(room==='meeting'||previous==='meeting') publishMeeting();
     if(room==='toilet') endHuddle(session);
@@ -177,12 +221,28 @@ export function officeServer() {
   const server=createServer(async (req,res)=>{
     const url=new URL(req.url,'http://localhost');
     const path=url.pathname;
-    if(req.method==='GET'&&Object.hasOwn(files,path)){
-      const [file,type]=files[path];
+    if(path==='/gpu-memory'&&req.method==='GET')return json(res,200,local(req)?await gpuMemory():null);
+    if(path==='/render-capabilities'&&req.method==='GET')return json(res,200,capabilities(req));
+    if(path==='/cycles'&&req.method==='POST'){
       try{
-        const contents=await readFile(new URL('public/'+file,import.meta.url));
+        return await cycles(req,res,await readBody(req),(status,error)=>json(res,status,{error}));
+      }catch{return json(res,400,{error:'Could not start Cycles.'});}
+    }
+    const source=textureFile(path);
+    if(req.method==='GET'&&(source||Object.hasOwn(files,path))){
+      const [file,type]=source?[source,'image/jpeg']:files[path];
+      try{
+        const path=source||new URL('public/'+file,import.meta.url);
+        const {size,mtimeMs}=await stat(path);
+        const etag='W/"'+size+'-'+mtimeMs+'"';
+        if(req.headers?.['if-none-match']===etag){
+          res.writeHead(304,{ETag:etag,'Cache-Control':'no-cache'});
+          res.end();
+          return;
+        }
+        const contents=await readFile(path);
         res.writeHead(200,{
-          'Content-Type':type.startsWith('text/')?type+'; charset=utf-8':type,'Cache-Control':'no-cache',
+          'Content-Type':type.startsWith('text/')?type+'; charset=utf-8':type,'Cache-Control':'no-cache',ETag:etag,
           ...(file.endsWith('.gz')&&{'Content-Encoding':'gzip'}),
           'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
           'Permissions-Policy':'microphone=(self), camera=(self)',
@@ -200,6 +260,7 @@ export function officeServer() {
       session.stream=res;
       res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'});
       writeEvent(res,'state',snapshot());
+      sendBoard(session);
       writeEvent(res,'doors',{initial:openDoors,directions:doorDirections});
       const meeting=meetingState();
       writeEvent(res,'meeting',session.player.room==='meeting'?meeting:{...meeting,members:[]});
@@ -322,6 +383,27 @@ export function officeServer() {
         for(const [key] of options)if(key in data)player[key]=data[key];
         return json(res,200,{ok:true});
       }
+      if(data.type==='board-preview'){
+        const edit=session.edit;
+        if(!edit||edit.id!==data.edit||edit.board!==data.board){
+          return json(res,409,{error:'Reopen the whiteboard to share a preview.'});
+        }
+        if(data.close){
+          closeEditor(session);
+          return json(res,200,{ok:true});
+        }
+        if(!Number.isSafeInteger(data.seq)||data.seq<=edit.seq)return json(res,200,{ok:true});
+        if(nearSpot(player,snapshot())?.id!==edit.board||edit.previous!==(boards.get(edit.board)||'')){
+          closeEditor(session);
+          return json(res,409,{error:'Reopen the whiteboard to share a preview.'});
+        }
+        if(typeof data.text!=='string'||data.text.length>600)return json(res,400,{error:'Invalid notes.'});
+        edit.seq=data.seq;
+        const text=clean(data.text,600);
+        edit.draft=text===edit.previous?null:{name:player.name,sender:player.id,text,order:++draftOrder};
+        dirtyBoards.add(player.room);
+        return json(res,200,{ok:true});
+      }
       if(now-session.lastAction<250) return json(res,429,{error:'Try again in a moment.'});
       session.lastAction=now;
       const all=snapshot();
@@ -404,15 +486,24 @@ export function officeServer() {
           player.effect={text:'☕',until:now+5200};
           return json(res,200,{notice:'Coffee · +35 energy'});
         }else{
-          return json(res,200,{board:spot.id,text:boards.get(spot.id)||''});
+          if(spot.id!==player.room+'-board')return json(res,409,{error:'Enter the room to use its whiteboard.'});
+          closeEditor(session);
+          const text=boards.get(spot.id)||'';
+          session.edit={id:randomUUID(),board:spot.id,previous:text,seq:0};
+          return json(res,200,{board:spot.id,text,edit:session.edit.id});
         }
       }else if(data.type==='board'){
         const spot=nearSpot(player,all);
-        if(spot?.kind!=='board'||spot.id!==data.board) return json(res,409,{error:'Stand by the whiteboard to edit it.'});
+        if(spot?.kind!=='board'||spot.id!==data.board||spot.id!==player.room+'-board') return json(res,409,{error:'Stand by the whiteboard to edit it.'});
         const value=clean(data.text,600);
         if((boards.get(spot.id)||'')!==data.previous) return json(res,409,{error:'The board changed. Reopen it to see the latest notes.'});
         boards.set(spot.id,value);
-        publish('board',{board:spot.id,text:value},p=>p.room===player.room);
+        for(const editor of visible()){
+          if(editor.edit?.board===spot.id&&(editor===session||editor.edit.previous!==value))closeEditor(editor);
+        }
+        dirtyBoards.delete(player.room);
+        publish('board',{board:spot.id,text:value,sender:player.id},p=>p.room===player.room);
+        publish('board-view',boardView(player.room),p=>p.room===player.room);
       }else{
         return json(res,400,{error:'Unknown action.'});
       }
@@ -454,6 +545,7 @@ export function officeServer() {
         player.dir=Math.abs(dx)>=Math.abs(dy)?(dx<0?'left':'right'):(dy<0?'up':'down');
         updateRoom(session);
         if(player.moving){
+          if(session.edit)closeEditor(session);
           if(player.effect?.text==='☕') player.effect=null;
           movements.push({before,player});
         }
@@ -462,6 +554,10 @@ export function officeServer() {
       }
     }
     updateDoors(now,connected,movements,bathroomOwner);
+    if(ticks%3===0){
+      for(const room of dirtyBoards)publish('board-view',boardView(room),p=>p.room===room);
+      dirtyBoards.clear();
+    }
     if(ticks%2===0) publish('state',snapshot());
   }, 1000/30);
   timer.unref();

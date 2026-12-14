@@ -39,3 +39,6 @@ def shade_surfaces(data):
     occlusion=(shade/total)[inverse.reshape(-1)][:,None]
     rgb=data[selected,:,6:9].reshape(-1,3)
     data[selected,:,6:9]=np.clip(rgb*(1.045-occlusion*[.39,.41,.435]),0,255).reshape(-1,3,3)
+    light=np.ones((len(data),3),'f')
+    light[selected]=(1.045-.41*occlusion).reshape(-1,3)
+    return light

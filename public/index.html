@@ -68,6 +68,7 @@
     </dialog>
 
     <div id="hud" hidden>
+      <aside id="board-preview" class="live-notes" hidden aria-label="Live whiteboard"></aside>
       <button id="perspective" type="button" hidden title="Switch camera (C)">First person</button>
       <button type="button" id="walk-view" aria-pressed="false" title="Switch view (V)" hidden>First person</button>
       <details id="menu" class="menu">
@@ -76,7 +77,42 @@
           <p id="connection" role="status">Connecting</p>
           <button type="button" id="customize-live">Customize avatar</button>
           <label for="quality">Graphics quality</label>
-          <select id="quality"><option value="balanced">Balanced</option><option value="high" selected>High</option><option value="ultra">Ultra</option></select>
+          <select id="quality">
+            <option value="ultra" selected>Photorealistic</option>
+            <option value="high">Real-time</option>
+            <option value="cycles" disabled>Blender Cycles Ultra</option>
+            <option value="balanced">Performance</option>
+          </select>
+          <label for="source-size">Wood and leather maps</label>
+          <select id="source-size"><option value="original">Standard · up to 2K</option></select>
+          <small id="texture-state"></small>
+          <label for="exposure">Exposure <output id="ev">0 EV</output></label>
+          <input id="exposure" type="range" min="-2" max="2" step="0.1" value="0">
+          <div id="sampling" hidden>
+            <label for="samples">Samples</label>
+            <select id="samples">
+              <option value="8">8 · Draft</option><option value="32">32 · Preview</option>
+              <option value="128" selected>128</option><option value="256">256</option>
+              <option value="512">512</option><option value="1024">1024</option><option value="2048">2048</option>
+            </select>
+            <label for="bounces">Light bounces</label>
+            <select id="bounces"><option>8</option><option>10</option><option selected>12</option><option>14</option><option>16</option></select>
+            <label for="resolution">Still resolution</label>
+            <select id="resolution">
+              <option value="0">Auto</option><option value="1920">Full HD · 1920</option>
+              <option value="2560">2K · 2560</option><option value="3840">4K · 3840</option>
+            </select>
+            <div id="lens" hidden>
+              <label for="aperture">Depth of field</label>
+              <select id="aperture"><option value="0">Off</option><option value="1.8">ƒ/1.8</option><option value="2.8">ƒ/2.8</option><option value="4">ƒ/4</option><option value="5.6">ƒ/5.6</option><option value="8">ƒ/8</option></select>
+              <label for="focus-distance">Focus distance in metres</label>
+              <input id="focus-distance" type="number" min="0.2" max="30" step="0.1" value="3">
+              <button type="button" id="cycles-toggle">Pause Cycles</button>
+            </div>
+            <small id="progress">Stand still to refine</small>
+          </div>
+          <small id="gpu-info"></small>
+          <small id="gpu-usage"></small>
           <label for="status">Availability</label>
           <select id="status" disabled><option>Available</option><option>Busy</option><option>Do Not Disturb</option><option>Away</option></select>
           <div class="zoom" aria-label="Camera zoom">
@@ -156,8 +192,10 @@
       </header>
       <div class="board-paper">
         <label for="board-text">Shared notes</label>
-        <textarea id="board-text" maxlength="600" rows="7" placeholder="Add notes for this room…" autofocus></textarea>
+        <p id="board-hint">Everyone in this room can see what you type. Save to keep your notes.</p>
+        <textarea id="board-text" aria-describedby="board-hint" maxlength="600" rows="7" placeholder="Add notes for this room…" autofocus></textarea>
       </div>
+      <aside id="board-peer" class="live-notes" hidden aria-label="Teammate's draft"></aside>
       <p id="board-error" class="error" role="alert"></p>
       <footer class="board-footer">
         <span id="board-count" aria-label="Characters used">0 / 600</span>
