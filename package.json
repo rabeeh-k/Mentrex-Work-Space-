@@ -11,6 +11,6 @@
     "dev": "node --watch server.js",
     "test": "node --test",
     "build": "node scripts/build.js",
-    "lint": "node --check server.js && node --check public/office.js && node --check public/art.js && node --check public/motion.js && node --check public/app.js && node --check public/meeting.js && node --check public/meeting-relay.js && node --check public/meeting-audio-worklet.js"
+    "lint": "node --check server.js && node --check cycles.js && node --check public/cycles-view.js && node --check public/office.js && node --check public/art.js && node --check public/three-office.js && node --check public/path-trace.js && node --check scripts/bundle-three.mjs && node --check scripts/compare-office.mjs && node --check public/motion.js && node --check public/app.js && node --check public/meeting.js && node --check public/meeting-relay.js && node --check public/meeting-audio-worklet.js"
   }
 }

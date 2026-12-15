@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mentrex • Rendering comparison</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0 auto;background:#101718;color:#e9f0ed;font:16px/1.55 system-ui,sans-serif;max-width:1100px;padding:3vw}
+  h1 {margin:.15em 0;font-weight:550;font-size:clamp(26px,4vw,40px);letter-spacing:-.03em}
+  p {color:#bed0ca;max-width:70ch;margin:.4em 0 1.25em}
+  section {display:flex;gap:1em;flex-wrap:wrap;align-items:end}
+  label {display:grid;gap:.35em;color:#b5c9c4;font-size:.875rem;flex:1}
+  select {background:#1d2929;color:#fff;border:1px solid #4d5d59;border-radius:6px;padding:.55em;font:inherit}
+  figure {position:relative;margin:1em 0;aspect-ratio:1.6;overflow:hidden;border-radius:6px;--at:50%;background:#182222}
+  img {display:block;width:100%;position:absolute;inset:0}
+  #a {clip-path:inset(0 calc(100% - var(--at)) 0 0)}
+  figure::after {content:"";position:absolute;top:0;bottom:0;left:var(--at);width:2px;background:white;pointer-events:none;box-shadow:0 0 6px #0007}
+  input {width:100%;margin:0;accent-color:#76d6b2;cursor:ew-resize}
+  figure input {position:absolute;inset:0;height:100%;opacity:0;z-index:1}
+  figure:focus-within {outline:2px solid #76d6b2}
+  small {color:#83d9bb;letter-spacing:.1em}
+  output {font-variant-numeric:tabular-nums}
+</style>
+<small>MENTREX &nbsp; / &nbsp; OFFICE STUDY</small>
+<h1>Compare the office renders</h1>
+<p>Drag across the image to compare two renders from the same camera. All captures are 896 × 560 pixels. The workspace also includes three renders returned by the local Cycles server.</p>
+<section>
+  <label>Camera<select id="scene"><option value="desk">Workspace</option><option value="lounge">Café</option><option value="brewer">Coffee machine</option><option value="wash">Washroom</option></select></label>
+  <label>Left<select id="left"></select></label>
+  <label>Right<select id="right"></select></label>
+</section>
+<figure><img id="b" alt=""><img id="a" alt=""><input aria-label="Split position" type="range" value="50" min="0" max="100" step=".1"></figure>
+<input type="range" aria-label="Split position below image" value="50" min="0" max="100" step=".1">
+<p><output></output></p>
+<p>Each score is the mean absolute RGB channel difference from Blender Cycles on a 0–255 scale. Lower values mean a closer pixel match. This measure includes live web details such as the cup and laptop screens.</p>
+<script>
+const select=id=>document.getElementById(id);
+const scores={desk:[35.24,20.04,19.47,0,2.16,2.28,2.13],lounge:[28.43,17.18,16.55,0],brewer:[25.24,11.46,10.06,0],wash:[27.91,13.92,11.74,0]};
+const modes={before:'Previous web',high:'Real-time',ultra:'Photorealistic · 128 samples',cycles:'Blender reference',backend:'Cycles Ultra · 8 samples',backend4k:'Cycles Ultra · 8 samples · 4K maps',final:'Cycles Ultra · 128 samples'};
+for(const id of ['left','right'])for(const [key,label] of Object.entries(modes))select(id).add(new Option(label,key));
+select('left').value='ultra';
+select('right').value='cycles';
+function show(){
+  const scene=select('scene').value;
+  document.querySelector('output').textContent=['left','right'].map((side,i)=>{
+    const picker=select(side),img=select(i?'b':'a');
+    for(const option of picker.options)option.disabled=option.index>=scores[scene].length;
+    if(picker.selectedOptions[0].disabled)picker.value=i?'cycles':'ultra';
+    img.src=picker.value+'-'+scene+'.png';
+    img.alt=modes[picker.value]+' / '+scene;
+    return modes[picker.value]+'  '+scores[scene][picker.selectedIndex].toFixed(2);
+  }).join('   •   ');
+}
+document.querySelectorAll('select').forEach(el=>el.onchange=show);
+const sliders=document.querySelectorAll('input');
+sliders.forEach(input=>input.oninput=()=>{
+  sliders.forEach(el=>el.value=input.value);
+  document.querySelector('figure').style.setProperty('--at',input.value+'%');
+});
+show();
+</script>
+</html>

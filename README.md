@@ -4,23 +4,19 @@ A multiplayer 3D office with a Blender environment, real-time movement, chat, de
 
 ## Explore the office
 
-The camera follows your character when you join. Press **C** for first person and **V** for the floor plan. Drag to look around and move with WASD, arrow keys or touch controls. Hold **Shift** to run. The office menu offers top-down and zoom controls in the floor plan. New desktop players with a fine pointer and at least 960 CSS pixels of width start on **Ultra**. Other devices start on **High**. The browser remembers the selected quality. Both modes use room reflections, surface normals and roughness from Blender on supported GPUs. **Ultra** adds screen-space contact shading and supersamples up to 3840 × 2160 pixels on a Full HD display. Open `/?quality=ultra` to preview it without overwriting your saved default. **Balanced** lowers the pixel budget for slower devices.
+The camera follows your character when you join. Press **C** for first person and **V** for the floor plan. Drag to look around and move with WASD, arrow keys or touch controls. Hold **Shift** to run. The office menu offers top-down and zoom controls in the floor plan. **Photorealistic** is the default. It refines the lighting while you stand still. Choose **Real-time** for continuous movement, **Performance** for a smaller scene, or **Blender Cycles Ultra** for a still rendered by your local Blender installation. Open the office menu to change exposure, texture size, sampling and resolution. Your browser remembers these choices. Try `/?quality=ultra`, `/?quality=high`, `/?quality=balanced` or `/?quality=cycles` for a temporary override.
+
+See the [rendering guide](RENDERING.md) for Blender export commands, measured performance and limitations. Open the [comparison viewer](blender/comparison/index.html) locally to compare the previous website, Real-time, Photorealistic and Blender Cycles.
 
 Choose **Customize avatar** before joining or from the office menu. Select a character, drag to rotate the preview, and choose **Face** to zoom. Customize the clothing colors and pattern, shoes, skin tone, hair color, glasses and build. Eli has fixed glasses. The editor stores these choices in this browser and shares them with connected players.
 
 Press **E** near a desk or the coffee machine in either walking view for a close view of the activity. Press **F** near someone to wave. Movement interrupts a coffee break.
 
+Press **E** at a whiteboard. People in the same room see your draft [on the board](blender/WebBoard.png) as you type. Save to keep the note for the current server session or close to discard the draft. If two people write at once, the room sees the latest draft and each editor keeps their own text.
+
 Open [Mentrex.blend](blender/Mentrex.blend) in Blender 5.1. Play **Mentrex | A working day** from frame 1 for a 16-second sequence at 24 fps. Camera cuts show [work](blender/Working.png), [typing](blender/Typing.png), [pickup](blender/Brew.png), [coffee](blender/Coffee.png), [a greeting](blender/Wave.png) and walking. In **Mentrex | Interior**, use the timeline to switch cameras. Frames [1](blender/East.png), [2](blender/West.png), [3](blender/Cafe.png), [4](blender/Meeting.png) and [5](blender/Washroom.png) show the east studio, west studio, café, meeting room and washroom. Select **Mentrex | Studio** for the [open-roof overview](blender/Overview.png). The scenes share furniture collections.
 
-The browser loads an exported snapshot. To refresh it after editing, save the file and run the following from the repository root with Blender on your PATH.
-
-```sh
-blender --background blender/Mentrex.blend --python-exit-code 1 --python blender/export_web.py --python blender/export_motion.py -- --bake
-blender --background blender/Mentrex.blend --python-exit-code 1 --python blender/export_probes.py
-blender --background blender/Mentrex.blend --python-exit-code 1 --python blender/export_detail.py
-```
-
-This writes `office.mesh.gz`, `doors.mesh.gz`, `environment.jpg`, `worker.mesh.gz` and the character texture into `public/`. The office exporter adds the entrance backdrop for the follow camera in memory. The `--bake` option traces short-range occlusion for furniture and fittings. The second command renders four Cycles panoramas for reflections on glass, metal, wood and floors. The third packs surface normals and roughness for oak, walnut, leather and parquet into `public/detail`. For a door-only change, run the office exporter alone with `-- --doors-only`. The six movable leaves are exported in their closed pose with fixed glass partitions in a separate range. Keep the pivot coordinates in `doorLeaves` and the exporter's panel centres aligned when changing the openings. The character exporter samples walk and run actions from Blender and generates activity clips with the pose functions in `blender/export_motion.py`. Timeline-only edits to the activity shots do not change those functions. Reload the site or rebuild an existing production copy. Update `public/office.js` separately when moving solid furniture, chairs, doors or interaction points. The conversion uses 30 map units per metre and maps Blender X and Y to (288 + 30X, 337 − 30Y). Keep the numbered collections and the material names for the exporter. The browser uses vertex colours, scanned diffuse textures and a shadow map. Blender retains the full materials, lights and scanned plant detail.
+The browser loads an exported snapshot. Regenerate all matching streams together using the [export instructions](RENDERING.md#regenerating-the-office). The office exporter adds the entrance backdrop for the follow camera in memory. The `--bake` option traces short-range occlusion for furniture and fittings. For a door-only change, run the office exporter with `-- --doors-only` and regenerate the ray geometry if a glass partition changed. The six movable leaves are exported in their closed pose with fixed glass partitions in a separate range. Keep the pivot coordinates in `doorLeaves` and the exporter's panel centres aligned when changing the openings. The character exporter samples walk and run actions from Blender and generates activity clips with the pose functions in `blender/export_motion.py`. Timeline-only edits to the activity shots do not change those functions. Reload the site or rebuild an existing production copy. Update `public/office.js` separately when moving solid furniture, chairs, doors or interaction points. The conversion uses 30 map units per metre and maps Blender X and Y to (288 + 30X, 337 − 30Y). Keep the numbered collections and the material names for the exporter. Real-time and Photorealistic use Three.js with Cycles lighting, a second UV channel, HDR reflections and a sampled Blender colour transform.
 
 The office uses [Poly Haven's CC0 assets](https://polyhaven.com/license), including [Oak Veneer 01](https://polyhaven.com/a/oak_veneer_01), [Wood Table 001](https://polyhaven.com/a/wood_table_001), [Brown Leather](https://polyhaven.com/a/brown_leather), [Rectangular Parquet](https://polyhaven.com/a/rectangular_parquet) and [Potted Plant 02](https://polyhaven.com/a/potted_plant_02). Textures are packed into the Blender file and the web materials are served locally.
 
@@ -35,7 +31,7 @@ python blender/bake_light.py
 
 ## Start the office
 
-Requires Node.js 22 or newer. The app has no external packages.
+Requires Node.js 22 or newer. Three.js is bundled locally. The server needs no package installation.
 
 ```sh
 npm start
@@ -90,7 +86,7 @@ Press **E** near a laptop chair to start working. Working uses energy and trigge
 ## Layout and implementation
 
 - `public/office.js` contains the shared floor plan, obstacles, doorways, and interaction points.
-- `public/art.js` renders the exported office in WebGL, animates avatars and doors, and retains the original procedural WebGL and Canvas fallbacks.
+- `public/art.js` coordinates Three.js room rendering, lighting, doors, character animation and WebGL and Canvas fallbacks. `public/three-office.js` loads the PBR materials and `public/path-trace.js` refines lighting in Photorealistic mode. `cycles.js` and `blender/render_web.py` render stationary views for the local Cycles option.
 - `public/motion.js` loads the character, blends activities and applies appearance choices.
 - `public/app.js` handles movement prediction, remote interpolation, camera, and controls.
 - `server.js` owns movement, presence, seating, and chat audiences. Transport currently uses JSON requests and Server-Sent Events. Meeting-room calls use WebRTC with scoped signaling over the existing transport. Socket.IO is pending.

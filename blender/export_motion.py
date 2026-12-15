@@ -140,9 +140,9 @@ def posture(mode,t):
             palm=Vector((1,0,0)).lerp(cupRot@Vector((1,0,-.06)),reach)
             pole=Vector((-.34,.58,-1.)).lerp(Vector((-.98,-.17,-1)),lift)
         if s<0 and wave:
-            goal=goal.lerp(Vector((-35+4.7*sway,-24,148+1.4*cos(phase*1.5))),wave)
+            goal=goal.lerp(Vector((-39+3.6*sway,-21,151+1.1*cos(phase*1.5))),wave)
             goal.y-=9*sin(pi*wave)
-            pole=Vector((-.49,.26,-1))
+            pole=Vector((-.77,.16,-1))
             axis=Vector((.32*sin(phase*1.5-.93),-.10,1))
             palm=Vector((0,-1,0))
         hum,fore=solve(arm,elbow,wrist,base,goal,pole)
@@ -153,7 +153,7 @@ def posture(mode,t):
         ratio=reach if s<0 and drinking else wave if s<0 else 0
         if ratio:
             def blendrot(a,b,k):return a.to_quaternion().slerp(b.to_quaternion(),k).to_matrix()
-            hum=blendrot(hum,orient(u,hinge,hum@u,axisH),ratio)
+            hum=blendrot(hum,orient(u,hinge,hum@u,axisH),ratio*(.58 if wave else 1.))
             fore=blendrot(fore,orient(v,hinge,fore@v,axisH),ratio)
         joint(arm,hum)
         joint(elbow,fore)
@@ -248,6 +248,20 @@ def export(dest):
     try:
         graph=bpy.context.evaluated_depsgraph_get()
         avatar=geometry(lod,graph)
+        # Preserve all source triangles in a separate close-up LOD. Keep the
+        # same bind space and motion clips for distant players and WebGL 1.
+        lod.modifiers.clear()
+        graph.update()
+        original=geometry(lod,graph)
+        full,faces=np.unique(original,axis=0,return_inverse=True)
+        data=struct.pack('<4sII',b'MXH2',len(full),len(original))+full.tobytes()+faces.astype('<u4').tobytes()
+        (dest/'avatars'/'jersey.mesh.gz').write_bytes(gzip.compress(data,compresslevel=6,mtime=0))
+        print('Full jersey mesh',len(full),len(original),flush=True)
+        maps=bpy.data.images['rig_metallic-rig_roughness']
+        values=np.empty(maps.size[0]*maps.size[1]*4,'f')
+        maps.pixels.foreach_get(values)
+        rough=np.rint(255*values.reshape(maps.size[1],maps.size[0],4)[::-1,:,1]).astype('u1')
+        (dest/'avatars'/'jersey-rough.bin.gz').write_bytes(gzip.compress(rough.tobytes(),mtime=0))
         cup=np.vstack([geometry(ob,graph,True) for ob in scene.objects['Coffee | grip'].children])
     finally:
         bpy.data.objects.remove(lod,do_unlink=True)

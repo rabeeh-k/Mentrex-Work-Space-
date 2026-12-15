@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { doors, doorLeaves, nearLeaf, move, facingVector, furniture, roomAt, rooms, spawn, speed, spots, walkable } from './public/office.js';
 import { officeServer } from './server.js';
+import { cameraJob, textureFile, local } from './cycles.js';
 import { gunzipSync } from 'node:zlib';
 
 test('the browser receives the Blender environment, skinned motion library and textures',async t=>{
@@ -80,6 +81,94 @@ test('the browser receives the Blender environment, skinned motion library and t
       assert.equal(detail.chunks[0].readUInt16BE(),0xffd8);
     }
   }
+});
+
+test('Three.js receives the UVs and texture pairs for the full office',async t=>{
+  const server=officeServer();
+  t.after(()=>server.emit('close'));
+  async function asset(path){
+    const res=request(server,'GET',path);
+    await new Promise(resolve=>res.once('finish',resolve));
+    assert.equal(res.statusCode,200,path);
+    const bytes=Buffer.concat(res.chunks);
+    return res.headers['Content-Encoding']==='gzip'?gunzipSync(bytes):bytes;
+  }
+  assert.match((await asset('/three.js')).toString('utf8',0,512),/Three\.js r187/);
+  await asset('/three-office.js');
+  await asset('/path-trace.js');
+  const mesh=await asset('/office.mesh'),stream=await asset('/surfaces.bin');
+  assert.equal(stream.toString('ascii',0,4),'MXP1');
+  let offset=8+stream.readUInt32LE(4);
+  const ranges=JSON.parse(stream.toString('utf8',8,offset));
+  let vertices=0,scans=0;
+  for(const {name,start,count,native} of ranges){
+    assert.equal(start,vertices);
+    assert.ok(count>0&&count%3===0);
+    vertices+=count;
+    if(native){
+      scans++;
+      assert.ok(stream.subarray(offset,offset+count*6).some(byte=>byte!==0));
+      offset+=count*6;
+      if(/^(book_.*_cover|coffee-machine_|toilet_)/.test(name)){
+        const resolution=name.startsWith('book_')?1024:2048;
+        assert.equal((await asset('/pbr/'+name+'-metal.bin')).length,resolution**2);
+      }
+    }
+    if(!name)continue;
+    for(const suffix of ['','-finish']){
+      const image=await asset('/pbr/'+name+suffix+'.jpg');
+      assert.equal(image.readUInt16BE(),0xffd8);
+      let i=2;
+      while(i<image.length&&![0xffc0,0xffc1,0xffc2].includes(image.readUInt16BE(i))){
+        i+=image.readUInt16BE(i+2)+2;
+      }
+      const resolution=/^(potted_plant|book_)/.test(name)?1024:2048;
+      assert.equal(image.readUInt16BE(i+5),resolution,name);
+      assert.equal(image.readUInt16BE(i+7),resolution,name);
+    }
+  }
+  assert.equal(ranges.length,14);
+  assert.equal(scans,9);
+  assert.equal(offset,stream.length);
+  assert.equal(vertices*10+4,mesh.length);
+  const triangles=vertices/3;
+  const material=await asset('/principled.bin');
+  assert.equal(material.length,256*48+triangles*13);
+  const gi=await asset('/lightmap.bin');
+  assert.equal(gi.toString('ascii',0,4),'MXGI');
+  const size=gi.readUInt32LE(4);
+  assert.equal(size,2048);
+  assert.equal(gi.readUInt32LE(8),triangles);
+  assert.equal(gi.length,12+triangles*12+size*size*3);
+  let charts=0;
+  for(let offset=12;offset<12+triangles*12;offset+=12){
+    const [x,y,s,t,u,v]=Array.from({length:6},(_,i)=>gi.readUInt16LE(offset+i*2));
+    if(!(x||y||s||t||u||v))continue;
+    assert.notEqual((s-x)*(v-y)-(t-y)*(u-x),0);
+    charts++;
+  }
+  assert.ok(charts>6000);
+  assert.equal((await asset('/procedural.bin')).length,size*size*3);
+  assert.equal((await asset('/view.bin')).length,48**3*4);
+  assert.equal((await asset('/radiance.bin')).length,1024*2048*3);
+  const studio=JSON.parse(await asset('/studio.json'));
+  assert.equal(studio.transform,'AgX');
+  assert.equal(studio.lights.filter(l=>l.type==='AREA').length,51);
+  assert.equal(studio.cameras.length,5);
+  const tree=await asset('/rays.bin');
+  assert.equal(tree.toString('ascii',0,4),'MXRT');
+  assert.equal(tree.readUInt32LE(12),triangles);
+  const nodes=tree.readUInt32LE(4),faces=tree.readUInt32LE(8);
+  assert.equal(tree.length,16+32*nodes+48*faces);
+  let covered=0;
+  for(let i=0;i<nodes;i++){
+    const skip=tree.readFloatLE(16+32*i+12),leaf=tree.readFloatLE(16+32*i+28);
+    assert.ok(skip>i&&skip<=nodes);
+    if(leaf<0)continue;
+    assert.equal(leaf>>3,covered);
+    covered+=leaf&7;
+  }
+  assert.equal(covered,faces);
 });
 
 test('lighting and additional character data match the renderer',async t=>{
@@ -325,14 +414,54 @@ test('meeting notes are shared and concurrent edits cannot overwrite newer notes
   }
   const [a,b]=sessions;
   const open=async session=>send(server,'/action',{token:session.token,type:'interact'});
-  assert.equal((await open(a)).board,'meeting-board');
+  const editor=await open(a);
+  assert.equal(editor.board,'meeting-board');
   assert.equal((await open(b)).text,'');
+  const spectator=await send(server,'/join',{name:'Taylor'});
+  const outside=request(server,'GET','/events?token='+spectator.token);
+  const preview={type:'board-preview',token:a.token,board:editor.board,edit:editor.edit,seq:2,text:'Live notes\nSecond line'};
+  await send(server,'/action',{...preview,token:spectator.token},409);
+  await send(server,'/action',preview);
+  await send(server,'/action',{...preview,seq:1,text:'Out of order'});
+  t.mock.timers.tick(275);
+  const view=()=>b.stream.events('board-view').at(-1);
+  assert.equal(view().draft.text,preview.text);
+  assert.equal(view().draft.name,'Alex');
+  assert.equal(view().saved,'');
+  assert.equal(outside.events('board-view').length,0);
+  await send(server,'/action',{...preview,close:true});
+  t.mock.timers.tick(120);
+  assert.equal(view().draft,null);
+  await send(server,'/action',{...preview,seq:3},409);
+  const next=await open(a);
+  await send(server,'/action',{...preview,edit:next.edit});
   t.mock.timers.tick(275);
   await send(server,'/action',{token:a.token,type:'board',board:'meeting-board',text:'Review the demo',previous:''});
   assert.equal(b.stream.events('board').at(-1).text,'Review the demo');
+  assert.equal(view().saved,'Review the demo');
+  assert.equal(view().draft,null);
+  await send(server,'/action',{...preview,edit:next.edit,seq:4},409);
   await send(server,'/action',{token:b.token,type:'board',board:'meeting-board',text:'Old draft',previous:''},409);
   t.mock.timers.tick(275);
   assert.equal((await open(b)).text,'Review the demo');
+});
+
+test('Cycles validates render bounds and accepts only the known texture library',()=>{
+  const view={eye:[194,80,47],yaw:0,pitch:-.1,focal:.47,width:3840,height:2160,samples:2048,
+    bounces:16,angles:[1,0,0,0,0],aperture:2.8,focus:3,ev:0,textures:'original'};
+  const job=cameraJob(view);
+  assert.equal(job.leaves.length,6);
+  assert.equal(job.leaves[0][2],-job.leaves[1][2]);
+  for(const bad of [{width:9999},{samples:1e6},{bounces:26},{yaw:NaN},{angles:[]},
+    {focus:-1},{textures:'../../'},{eye:[Infinity,0,0]}])assert.equal(cameraJob({...view,...bad}),null);
+  assert.ok(textureFile('/source/4k/brown_leather-Diffuse.jpg'));
+  assert.equal(textureFile('/source/4k/../Mentrex.blend'),undefined);
+  const socket={remoteAddress:'127.0.0.1'};
+  assert.equal(local({socket,headers:{host:'127.0.0.1:3002',origin:'http://127.0.0.1:3002'}}),true);
+  assert.equal(local({socket,headers:{host:'other.test'}}),false);
+  assert.equal(local({socket,headers:{host:'localhost',forwarded:'for=external'}}),false);
+  assert.equal(local({socket:{remoteAddress:'10.1.1.1'},headers:{host:'localhost'}}),false);
+  assert.equal(local({socket:{remoteAddress:'127.0.0.1'},headers:{origin:'https://other',host:'localhost'}}),false);
 });
 
 test('meeting lock blocks entry and call signals stay between current participants',async t=>{
